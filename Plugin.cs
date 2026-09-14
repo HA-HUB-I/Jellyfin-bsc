@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -20,6 +21,20 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.BulsatcomChannel
 {
     /// <summary>
+    /// Represents an active channel stream session managed by the HLS playlist proxy.
+    /// </summary>
+    public class ActiveStreamSession
+    {
+        public string ChannelId { get; set; } = string.Empty;
+        public string? BaseCdnUrl { get; set; }
+        public string? ChunksUrl { get; set; }
+        public DateTime CreatedAt { get; set; } = DateTime.MinValue;
+        public DateTime LastManifestFetch { get; set; } = DateTime.MinValue;
+        public string? CachedManifest { get; set; }
+        public SemaphoreSlim Gate { get; } = new SemaphoreSlim(1, 1);
+    }
+
+    /// <summary>
     /// Minimal Bulsatcom plugin for Jellyfin - focused on stability
     /// </summary>
     public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
@@ -33,6 +48,7 @@ namespace Jellyfin.Plugin.BulsatcomChannel
 
         private readonly object _cacheLock = new object();
         private readonly SemaphoreSlim _channelRefreshSemaphore = new SemaphoreSlim(1, 1);
+        private readonly ConcurrentDictionary<string, ActiveStreamSession> _activeStreamSessions = new();
         private string? _cachedSession;
         private List<BulsatcomChannel>? _cachedChannels;
         private DateTime _lastCacheTime = DateTime.MinValue;
@@ -44,6 +60,20 @@ namespace Jellyfin.Plugin.BulsatcomChannel
         {
             Timeout = TimeSpan.FromSeconds(2)
         };
+
+        private static readonly HttpClient _hlsProxyClient = new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(15),
+            ConnectTimeout = TimeSpan.FromSeconds(10)
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(15)
+        };
+
+        static Plugin()
+        {
+            _hlsProxyClient.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36");
+        }
 
         public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
             : base(applicationPaths, xmlSerializer)
@@ -95,18 +125,20 @@ namespace Jellyfin.Plugin.BulsatcomChannel
         /// <summary>
         /// Gets the active Bulsatcom stream URL, ensuring fresh token validity and automatic recovery.
         /// </summary>
-        public async Task<string?> GetStreamUrlAsync(string channelId, ILogger logger, CancellationToken cancellationToken)
+        public async Task<string?> GetStreamUrlAsync(string channelId, ILogger logger, CancellationToken cancellationToken, bool forceRefresh = false)
         {
             // Stream tokens on Bulsatcom CDN have ~60min lifespan.
             // Using a short stream cache TTL (e.g. 5 minutes) ensures that any stream start or
             // automatic reconnect after a session timeout always receives a fresh, active token.
-            var streamCacheTtl = TimeSpan.FromMinutes(5);
-            var channels = await GetChannelsWithCacheAsync(logger, cancellationToken, streamCacheTtl).ConfigureAwait(false);
+            var streamCacheTtl = forceRefresh ? TimeSpan.Zero : TimeSpan.FromMinutes(5);
+            var channels = await GetChannelsWithCacheAsync(logger, cancellationToken, streamCacheTtl, forceRefresh).ConfigureAwait(false);
             var channel = channels.FirstOrDefault(c => c.ChannelId == channelId);
             var streamUrl = channel?.Sources;
 
-            // Pre-validate the stream URL with a fast HEAD probe to catch expired tokens or dead CDN nodes
-            bool isValid = !string.IsNullOrEmpty(streamUrl) && await IsStreamUrlValidAsync(streamUrl, cancellationToken).ConfigureAwait(false);
+            // Pre-validate the stream URL with a fast HEAD probe to catch expired tokens or dead CDN nodes (skip probe if already force refreshed)
+            bool isValid = forceRefresh 
+                ? !string.IsNullOrEmpty(streamUrl)
+                : (!string.IsNullOrEmpty(streamUrl) && await IsStreamUrlValidAsync(streamUrl, cancellationToken).ConfigureAwait(false));
 
             if (!isValid)
             {
@@ -124,6 +156,146 @@ namespace Jellyfin.Plugin.BulsatcomChannel
             }
 
             return streamUrl;
+        }
+
+        /// <summary>
+        /// Serves an HLS media playlist with rewritten absolute CDN URLs and transparent background token rotation.
+        /// Prevents FFmpeg and client players from closing after Bulsatcom's 60-minute token expiration.
+        /// </summary>
+        public async Task<string?> GetHlsPlaylistAsync(string channelId, ILogger logger, CancellationToken cancellationToken)
+        {
+            var session = _activeStreamSessions.GetOrAdd(channelId, id => new ActiveStreamSession { ChannelId = id });
+
+            await session.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var now = DateTime.UtcNow;
+
+                // 1. Throttle: Return cached manifest if requested within 1.5 seconds (prevents rapid redundant fetches)
+                if (!string.IsNullOrEmpty(session.CachedManifest) && (now - session.LastManifestFetch) < TimeSpan.FromMilliseconds(1500))
+                {
+                    return session.CachedManifest;
+                }
+
+                // 2. Proactive refresh: Bulsatcom tokens expire after 60 minutes.
+                // Rotating at 50 minutes guarantees the stream never encounters a 403 cutoff.
+                if (string.IsNullOrEmpty(session.ChunksUrl) || (now - session.CreatedAt) > TimeSpan.FromMinutes(50))
+                {
+                    logger.LogInformation("Establishing/Rotating HLS stream session for channel ID {ChannelId} (Session age: {Age:F0}s)",
+                        channelId, (now - session.CreatedAt).TotalSeconds);
+                    await InitializeStreamSessionAsync(session, logger, cancellationToken, forceRefresh: session.ChunksUrl != null).ConfigureAwait(false);
+                }
+
+                // 3. Fetch active chunks manifest from Bulsatcom CDN
+                string? rawManifest = null;
+                try
+                {
+                    using var response = await _hlsProxyClient.GetAsync(session.ChunksUrl!, cancellationToken).ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        logger.LogWarning("CDN returned HTTP {StatusCode} for channel {ChannelId} chunks. Forcing session rotation...", response.StatusCode, channelId);
+                        await InitializeStreamSessionAsync(session, logger, cancellationToken, forceRefresh: true).ConfigureAwait(false);
+                        rawManifest = await _hlsProxyClient.GetStringAsync(session.ChunksUrl!, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        rawManifest = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Error fetching chunks for channel {ChannelId}. Re-authenticating session...", channelId);
+                    await InitializeStreamSessionAsync(session, logger, cancellationToken, forceRefresh: true).ConfigureAwait(false);
+                    rawManifest = await _hlsProxyClient.GetStringAsync(session.ChunksUrl!, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (string.IsNullOrEmpty(rawManifest))
+                {
+                    return null;
+                }
+
+                // 4. Rewrite relative TS segment URLs to absolute CDN URLs
+                var lines = rawManifest.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+                var sb = new StringBuilder(rawManifest.Length + (lines.Length * (session.BaseCdnUrl?.Length ?? 64)));
+
+                foreach (var line in lines)
+                {
+                    var trimmed = line.Trim();
+                    if (string.IsNullOrEmpty(trimmed))
+                    {
+                        continue;
+                    }
+
+                    if (!trimmed.StartsWith("#", StringComparison.Ordinal) && trimmed.Contains(".ts", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                        {
+                            sb.AppendLine(trimmed);
+                        }
+                        else
+                        {
+                            sb.AppendLine(session.BaseCdnUrl + trimmed);
+                        }
+                    }
+                    else
+                    {
+                        sb.AppendLine(line);
+                    }
+                }
+
+                session.CachedManifest = sb.ToString();
+                session.LastManifestFetch = DateTime.UtcNow;
+
+                // Cleanup stale sessions if cache grows large
+                if (_activeStreamSessions.Count > 50)
+                {
+                    var staleCutoff = DateTime.UtcNow - TimeSpan.FromMinutes(30);
+                    foreach (var entry in _activeStreamSessions)
+                    {
+                        if (entry.Key != channelId && entry.Value.LastManifestFetch < staleCutoff)
+                        {
+                            _activeStreamSessions.TryRemove(entry.Key, out _);
+                        }
+                    }
+                }
+
+                return session.CachedManifest;
+            }
+            finally
+            {
+                session.Gate.Release();
+            }
+        }
+
+        private async Task InitializeStreamSessionAsync(ActiveStreamSession session, ILogger logger, CancellationToken cancellationToken, bool forceRefresh)
+        {
+            var streamUrl = await GetStreamUrlAsync(session.ChannelId, logger, cancellationToken, forceRefresh).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(streamUrl))
+            {
+                throw new InvalidOperationException($"No active stream URL available for channel {session.ChannelId}");
+            }
+
+            var lastSlash = streamUrl.LastIndexOf('/');
+            if (lastSlash < 0)
+            {
+                throw new InvalidOperationException($"Invalid stream URL format: {streamUrl}");
+            }
+
+            var baseCdnUrl = streamUrl.Substring(0, lastSlash + 1);
+
+            // Fetch master playlist to discover the chunks.m3u8 line with session ID
+            var masterContent = await _hlsProxyClient.GetStringAsync(streamUrl, cancellationToken).ConfigureAwait(false);
+            var lines = masterContent.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            var chunkLine = lines.FirstOrDefault(l => l.Contains("chunks.m3u8", StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrEmpty(chunkLine))
+            {
+                throw new InvalidOperationException($"Could not locate chunks.m3u8 in master playlist for channel {session.ChannelId}");
+            }
+
+            session.BaseCdnUrl = baseCdnUrl;
+            session.ChunksUrl = baseCdnUrl + chunkLine.Trim();
+            session.CreatedAt = DateTime.UtcNow;
+            logger.LogInformation("HLS proxy session active for channel {ChannelId}: Base={BaseCdnUrl}", session.ChannelId, session.BaseCdnUrl);
         }
 
         /// <summary>
@@ -310,7 +482,7 @@ namespace Jellyfin.Plugin.BulsatcomChannel
                     Name = "BulsatcomConfigPage",
                     EmbeddedResourcePath = GetType().Namespace + ".Configuration.configPage.html",
                     EnableInMainMenu = true,
-                    MenuSection = "server",
+                    MenuSection = "livetv",
                     MenuIcon = "live_tv"
                 },
                 new PluginPageInfo
@@ -485,7 +657,9 @@ namespace Jellyfin.Plugin.BulsatcomChannel
 
                 if (m3uChanged)
                 {
-                    await File.WriteAllTextAsync(m3uPath, newM3uContent, cancellationToken);
+                    var tempM3uPath = m3uPath + ".tmp";
+                    await File.WriteAllTextAsync(tempM3uPath, newM3uContent, cancellationToken);
+                    File.Move(tempM3uPath, m3uPath, overwrite: true);
                     _logger.LogInformation($"Successfully updated M3U file with {channels.Count} channels: {m3uPath}");
                 }
                 
@@ -707,7 +881,9 @@ namespace Jellyfin.Plugin.BulsatcomChannel
 
                     if (epgChanged)
                     {
-                        await File.WriteAllTextAsync(epgPath, newEpgContent, cancellationToken);
+                        var tempEpgPath = epgPath + ".tmp";
+                        await File.WriteAllTextAsync(tempEpgPath, newEpgContent, cancellationToken);
+                        File.Move(tempEpgPath, epgPath, overwrite: true);
                         _logger.LogInformation("Successfully updated EPG file: {Path}", epgPath);
 
                         // Invalidate Jellyfin's internal XMLTV cache so it immediately reloads the new guide

@@ -21,11 +21,23 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Api
         }
 
         /// <summary>
-        /// Redirects to the active Bulsatcom stream URL for the given channel ID
+        /// Serves active Bulsatcom HLS stream playlist (or redirects to CDN if HLS proxy is disabled)
         /// </summary>
         [HttpGet("Stream/{channelId}")]
+        [HttpGet("Stream/{channelId}.m3u8")]
+        [HttpGet("Live/{channelId}.m3u8")]
         public async Task<IActionResult> GetStream(string channelId)
         {
+            if (string.IsNullOrEmpty(channelId))
+            {
+                return BadRequest("Channel ID is required");
+            }
+
+            if (channelId.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
+            {
+                channelId = channelId.Substring(0, channelId.Length - 5);
+            }
+
             _logger.LogInformation("Streaming request received for Bulsatcom channel ID: {ChannelId}", channelId);
 
             if (Plugin.Instance == null)
@@ -36,6 +48,22 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Api
 
             try
             {
+                if (Plugin.Instance.Configuration.EnableHlsProxy)
+                {
+                    var playlist = await Plugin.Instance.GetHlsPlaylistAsync(channelId, _logger, HttpContext.RequestAborted);
+                    if (string.IsNullOrEmpty(playlist))
+                    {
+                        _logger.LogWarning("HLS playlist not available for channel ID: {ChannelId}", channelId);
+                        return NotFound($"Channel {channelId} stream not found");
+                    }
+
+                    Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+                    Response.Headers["Pragma"] = "no-cache";
+                    Response.Headers["Expires"] = "0";
+                    Response.Headers["Access-Control-Allow-Origin"] = "*";
+                    return Content(playlist, "application/vnd.apple.mpegurl", System.Text.Encoding.UTF8);
+                }
+
                 var streamUrl = await Plugin.Instance.GetStreamUrlAsync(channelId, _logger, HttpContext.RequestAborted);
                 
                 if (string.IsNullOrEmpty(streamUrl))
@@ -49,7 +77,7 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Api
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error occurred while redirecting channel ID: {ChannelId}", channelId);
+                _logger.LogError(ex, "Error occurred while serving stream for channel ID: {ChannelId}", channelId);
                 return StatusCode(500, ex.Message);
             }
         }

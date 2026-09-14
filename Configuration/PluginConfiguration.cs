@@ -40,5 +40,8 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Configuration
         // Stability & Stream Protection settings
         public bool EnableAutoGuideRefresh { get; set; } = true;
         public int ChannelCacheDurationHours { get; set; } = 4;
+
+        // Stream Continuity & HLS Proxy settings
+        public bool EnableHlsProxy { get; set; } = true;
     }
 }

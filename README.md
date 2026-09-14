@@ -65,6 +65,85 @@ This plugin runs as a scheduled task within Jellyfin. It logs into the Bulsatcom
    - **M3U Tuner:** Point to the generated `.m3u` file path
    - **XMLTV EPG:** Point to the generated `.xml` file path
 
+## 🚀 Best Practices for Stable Live TV Streaming / Препоръки за стабилно гледане
+
+To ensure continuous, stutter-free 24/7 Live TV playback without freezing, buffering, or dropped sessions, follow the step-by-step menu navigation below:
+
+---
+
+### 🇬🇧 English: Recommended Live TV Settings (Step-by-Step UI Guide)
+
+#### Step 1: Open Tuner Settings
+1. Open the Jellyfin Web UI or Client and click the **Menu icon (☰)** in the top-left corner (or your User Avatar in the top-right).
+2. Select **Dashboard**.
+3. In the left navigation sidebar under the **Live TV** category, click **Live TV**.
+4. In the main view, stay on or switch to the **Tuner Devices** tab.
+5. Click on your Bulsatcom M3U Tuner card (e.g. `bulsat.m3u` or `bulsat1.m3u`) or click the **3-dot menu (⋮) → Edit**.
+
+#### Step 2: Configure Stability Options
+* ❌ **Read at native framerate** → **UNCHECK / DISABLE** *(Crucial)*
+  * **Why:** Bulsatcom CDN serves a rolling sliding window of only ~6 video segments (24 seconds total). Enabling this option forces the `-re` flag onto FFmpeg, which artificially throttles segment reading to exactly 1.0x real-time speed. Over 1–2 hours of playback, small clock drifts (0.2–0.3%) accumulate a 20–30 second lag behind the live broadcast. Once FFmpeg falls behind the 24-second window, older segments expire on the CDN, causing `skipping X segments ahead, expired from playlists` and perpetual video stuttering/freezing. Disabling this option allows FFmpeg to download segments immediately as published, eliminating all lag and ensuring smooth playback indefinitely.
+* ✅ **Allow stream sharing** → **CHECK / ENABLE**
+  * **Why:** When multiple TVs or devices in your home tune in to the same channel simultaneously, Jellyfin will share a single incoming stream from Bulsatcom instead of opening separate connections, conserving your account's concurrent stream limit.
+* ⚙️ **Auto-loop live streams** → Can remain **Unchecked** (The built-in HLS Proxy handles session continuity automatically).
+
+#### Step 3: Save Changes
+* Scroll to the bottom of the page and click **Save**.
+
+#### Step 4: Built-in 60-Minute Token Rotation (HLS Proxy)
+* Bulsatcom CDN streaming tokens expire after 60 minutes.
+* This plugin features an automatic, transparent **HLS Playlist Proxy** (`EnableHlsProxy = true` in **Dashboard → Plugins → Bulsatcom File Generator**). The proxy automatically requests and transitions to fresh tokens at minute 50 in the background, keeping Live TV running 24/7 without player disconnects.
+
+#### Step 5: Safe & Periodic EPG Scheduling (Electronic Program Guide)
+To keep your TV guide accurate and up-to-date without risking corrupted or empty listings:
+1. Go to **Dashboard → Scheduled Tasks**.
+2. Under the **Live TV** category, locate **Generate Bulsatcom Files**.
+3. Click the **+ / Edit Trigger** button to configure the schedule:
+   * **Recommended Schedule:** Add a **Daily Trigger** set to **04:00 AM** (or an **Interval Trigger** every **12 hours**).
+   * **Why:** Running early in the morning ensures fresh multi-day guide data without consuming network bandwidth or database I/O during peak viewing hours.
+4. **Atomic & Safe File Generation:**
+   * The plugin writes `bulsat.xml` and `bulsat.m3u` using atomic file replacement (`.tmp` write followed by an atomic filesystem move). Jellyfin and external players will **never** read a truncated, half-written, or locked file.
+   * **Smart Change Detection:** If the EPG and channel data are identical to the previous run, the plugin skips writing to disk and suppresses unnecessary guide reloads, protecting active streams and preventing client guide resets.
+   * **Automatic Ingestion:** When changes are detected, the plugin automatically purges Jellyfin's internal XMLTV cache and triggers the core **Refresh Guide** task for immediate ingestion.
+
+---
+
+### 🇧🇬 Български: Препоръчителни настройки за Live TV (Меню насоки стъпка по стъпка)
+
+#### Стъпка 1: Отваряне на настройките на тунера
+1. Отворете Jellyfin и кликнете върху **Главното меню (☰)** горе вляво (или вашия потребителски профил горе вдясно).
+2. Изберете **Контролен панел (Dashboard)**.
+3. В лявото навигационно меню, под категория **Телевизия на живо (Live TV)**, кликнете на **Телевизия на живо**.
+4. В горната част изберете раздела **Тунер устройства (Tuner Devices)**.
+5. Кликнете върху вашия M3U тунер на Булсатком (напр. `bulsat.m3u` или `bulsat1.m3u`) или изберете **Редактиране**.
+
+#### Стъпка 2: Задаване на настройките за стабилност
+* ❌ **„Четене с естествена честота на кадрите“ (`Read at native framerate`)** → **МАХНЕТЕ ОТМЕТКАТА / ИЗКЛЮЧЕТЕ** *(Критично важно)*
+  * **Защо:** CDN сървърите на Булсатком пазят буфер от само ~6 видео сегмента (общо 24 секунди). Опцията добавя параметър `-re` към FFmpeg, който изкуствено ограничава скоростта на четене до 1.0x. След 1–2 часа гледане, минимално забавяне от 0.3% натрупва 20–30 секунди изоставане спрямо живия ефир. Когато това изоставане превиши 24-те секунди буфер на Булсатком, старите сегменти вече са изтрити от CDN-а, FFmpeg започва да прескача парчета (`skipping expired segments`) и картината забива за по няколко секунди. Изключването на тази отметка позволява на FFmpeg да сваля новите парчета моментално, без никакво изоставане.
+* ✅ **„Разрешаване на споделяне на потока“ (`Allow stream sharing`)** → **СЛОЖЕТЕ ОТМЕТКА / ВКЛЮЧЕТЕ**
+  * **Защо:** Когато няколко телевизора или устройства в дома ви гледат един и същи канал, Jellyfin споделя един входящ поток от Булсатком, вместо да отваря отделни връзки. Така пестите лимита от едновременни устройства на вашия абонаментен план.
+
+#### Стъпка 3: Запазване
+* Превъртете до дъното на страницата и кликнете върху **Запази (Save)**.
+
+#### Стъпка 4: Вградено автоматично обновяване на 60-минутните токени (HLS Proxy)
+* Стрийминг сесиите на Булсатком изтичат на всеки 60 минути.
+* Плъгинът разполага с вградено прозрачно **HLS прокси** (`EnableHlsProxy = true` в **Контролен панел → Добавки → Bulsatcom File Generator**), което на 50-тата минута подновява токена във фонов режим, така че плейърът на телевизора никога да не прекъсва или затваря.
+
+#### Стъпка 5: Безопасно и периодично обновяване на ТВ програмата (EPG)
+За да имате винаги актуален ТВ справочник без риск от счупване или празни канали:
+1. Отидете в **Контролен панел → Планирани задачи (Scheduled Tasks)**.
+2. В категория **Телевизия на живо (Live TV)**, намерете задачата **Генериране на файлове за Bulsatcom (Generate Bulsatcom Files)**.
+3. Кликнете върху бутона за тригер (+ / Редактиране):
+   * **Препоръчителен график:** Задайте **Дневен тригер (Daily)** в **04:00 ч. сутринта** (или **Интервален тригер** на всеки **12 часа**).
+   * **Защо:** Обновяването в ранните часове на нощта гарантира актуална програма за следващите дни, без да товари мрежата и базата данни, докато гледате телевизия.
+4. **Атомарно и безопасно записване на файловете:**
+   * Плъгинът записва `bulsat.xml` и `bulsat.m3u` чрез атомарна файлова операция (първо записва във временен `.tmp` файл и го преименува мигновено). По този начин Jellyfin и външните плейъри **никога** няма да прочетат наполовина записан, празен или заключен файл.
+   * **Интелигентно откриване на промени:** Ако данните в EPG и каналите не са променени, плъгинът не презаписва файловете и спестява излишен рестарт на ТВ справочника на клиентите.
+   * **Автоматично презареждане:** При налични нови данни, плъгинът автоматично изчиства кеша на Jellyfin (`xmltv`) и стартира основната задача **Обновяване на справочника (Refresh Guide)**.
+
+---
+
 ## Uninstalling / Disabling
 
 ### To Disable the Plugin:
