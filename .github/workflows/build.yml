@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version number (e.g., 1.2.2.0)'
+        description: 'Version number (e.g., 1.2.7.0)'
         required: true
-        default: '1.2.2.0'
+        default: '1.2.7.0'
       create_release:
         description: 'Create GitHub Release'
         required: false
@@ -109,7 +109,7 @@ jobs:
              '.[0].versions = [
                 {
                   "version": $version,
-                  "changelog": "Release for Jellyfin 12.0 (.NET 10). Persistent local channel logos serving via /Plugins/Bulsatcom/Logos/, PG18 parental rating tagging in M3U, and automatic logo package provisioning.",
+                  "changelog": "Release for Jellyfin 12.0 (.NET 10). Transparent HLS playlist proxy with seamless 50-minute token rotation for continuous 24/7 playback, atomic M3U/XMLTV file operations, and stream stability improvements.",
                   "targetAbi": "12.0.0.0",
                   "sourceUrl": $url_10,
                   "checksum": $md5_10,
@@ -117,7 +117,7 @@ jobs:
                 },
                 {
                   "version": $version,
-                  "changelog": "Release for Jellyfin 10.11 (.NET 9). Persistent local channel logos serving via /Plugins/Bulsatcom/Logos/, PG18 parental rating tagging in M3U, and automatic logo package provisioning.",
+                  "changelog": "Release for Jellyfin 10.11 (.NET 9). Transparent HLS playlist proxy with seamless 50-minute token rotation for continuous 24/7 playback, atomic M3U/XMLTV file operations, and stream stability improvements.",
                   "targetAbi": "10.11.0.0",
                   "sourceUrl": $url_9,
                   "checksum": $md5_9,
@@ -165,11 +165,12 @@ jobs:
                - Extract to your Jellyfin plugins directory
                - Restart Jellyfin
             
-            ### Configuration & Improvements
-            - Stream session stabilization: skips disk writes and tuner resets when M3U is unchanged.
-            - Prevents PVR clients (Kodi, etc.) from restarting during background refreshes.
-            - Resilient Bulsatcom API caching with stream fallback protection.
-            - Scheduled task runs daily at 04:00 AM off-peak by default.
+            ### What's New & Improvements in v${{ steps.version.outputs.version }}
+            - **Transparent HLS Playlist Proxy**: Serves rewritten HLS playlists directly via `/Plugins/Bulsatcom/Stream/{channelId}` with seamless token rotation at minute 50, preventing stream drops and eliminating the 60-minute Bulsatcom CDN token cutoff.
+            - **Direct CDN Segment Delivery**: Rewrites relative segment URLs to point directly to Bulsatcom CDN edge nodes (zero server proxy bandwidth or CPU transcoding load).
+            - **Atomic File Operations**: Safe `.tmp` and atomic replace for `bulsat1.m3u` and `bulsat1.xml` to avoid partial reads or corruptions during concurrent access.
+            - **Stream Session Stabilization**: 5-minute URL TTL with fast HTTP HEAD pre-validation probe and automatic re-authentication upon session expiration.
+            - **Prevent Transcode Disk Bloat**: Comprehensive documentation and guidelines for transcode segment deletion and Android TV LibVLC playback resilience.
             
             **MD5 Checksums:**
             - .NET 10 (Jellyfin 12): `${{ steps.checksum.outputs.md5_net10 }}`

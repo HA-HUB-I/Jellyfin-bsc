@@ -106,6 +106,24 @@ To keep your TV guide accurate and up-to-date without risking corrupted or empty
    * **Smart Change Detection:** If the EPG and channel data are identical to the previous run, the plugin skips writing to disk and suppresses unnecessary guide reloads, protecting active streams and preventing client guide resets.
    * **Automatic Ingestion:** When changes are detected, the plugin automatically purges Jellyfin's internal XMLTV cache and triggers the core **Refresh Guide** task for immediate ingestion.
 
+#### Step 6: Prevent Transcode Cache Disk Bloat (Automatic Segment Deletion)
+During continuous Live TV playback, Jellyfin remuxes incoming HLS streams into temporary `.ts` segments.
+1. Go to **Dashboard → Playback** (under the **Server** category).
+2. Switch to the **Transcoding** tab.
+3. Locate **Enable segment deletion** (`EnableSegmentDeletion`):
+   * ✅ **Check / Enable** this option *(Crucial for disk safety)*.
+   * Set **Segment Keep Seconds** (`SegmentKeepSeconds`) to `300` (5 minutes).
+   * **Why:** If disabled, Jellyfin puts FFmpeg in `event` mode, keeping **every single 3-second TS segment on disk indefinitely**. Over 2 hours of streaming, this accumulates **2,500+ files (~7.5 GB)**, rapidly filling up the server partition to 100%, which triggers SQLite crashes (`SQLite Error 13: database or disk is full`) and abruptly kills active playback. Enabling segment deletion confines the active buffer to ~50–80 MB regardless of how many hours or days you stream continuously.
+4. Scroll down and click **Save**.
+
+#### Step 7: Android TV Client Recommendation (ExoPlayer vs. LibVLC)
+On Android TV or Fire TV sticks running the **Jellyfin Android TV** app:
+1. Open the app on your TV, click the **Settings icon (⚙️)** in the top menu.
+2. Select **Playback** → **Video player type**:
+   * Change from **ExoPlayer** (default) to **LibVLC**.
+   * **Why:** ExoPlayer maintains a minimal buffer (~2–3 seconds). Live TV CDN edge nodes (Nimble Streamer) occasionally reset TCP connections (`Error reading HTTP response: End of file`). When a segment takes 1 second longer to download, ExoPlayer instantly runs out of buffer and stutters/micro-freezes. **LibVLC** maintains a larger, more resilient network cache that smoothly absorbs CDN jitter and network hiccups without any playback stuttering.
+3. Ensure **Live TV Quality** is set to **Maximum / Auto** to avoid unnecessary video transcoding.
+
 ---
 
 ### 🇧🇬 Български: Препоръчителни настройки за Live TV (Меню насоки стъпка по стъпка)
@@ -141,6 +159,24 @@ To keep your TV guide accurate and up-to-date without risking corrupted or empty
    * Плъгинът записва `bulsat.xml` и `bulsat.m3u` чрез атомарна файлова операция (първо записва във временен `.tmp` файл и го преименува мигновено). По този начин Jellyfin и външните плейъри **никога** няма да прочетат наполовина записан, празен или заключен файл.
    * **Интелигентно откриване на промени:** Ако данните в EPG и каналите не са променени, плъгинът не презаписва файловете и спестява излишен рестарт на ТВ справочника на клиентите.
    * **Автоматично презареждане:** При налични нови данни, плъгинът автоматично изчиства кеша на Jellyfin (`xmltv`) и стартира основната задача **Обновяване на справочника (Refresh Guide)**.
+
+#### Стъпка 6: Предотвратяване на препълване на диска (Изтриване на транскод сегменти)
+При продължително гледане на телевизия, Jellyfin ремуксира входящия HLS поток във временни `.ts` сегменти.
+1. Отидете в **Контролен панел → Възпроизвеждане (Playback)** (под категория **Сървър**).
+2. Изберете раздел **Транскодиране (Transcoding)**.
+3. Намерете опцията **„Разрешаване на изтриването на сегменти“ (`Enable segment deletion`)**:
+   * ✅ **СЛОЖЕТЕ ОТМЕТКА / ВКЛЮЧЕТЕ** *(Критично важно за диска)*.
+   * Задайте **„Време за пазене на сегментите в секунди“ (`Segment keep seconds`)** на `300` (5 минути).
+   * **Защо:** Ако тази отметка е изключена, FFmpeg работи в режим `event` и пази **всеки 3-секунден видео сегмент на диска завинаги**. След само 2 часа непрекъснато гледане се натрупват **над 2 500 файла (~7.5 GB)**, което препълва системния дял на 100%, блокира базата данни (`SQLite Error 13: database or disk is full`) и води до аварийно прекъсване на картината. Включването на опцията ограничава дисковия буфер до ~50–80 MB, независимо колко денонощия работи телевизорът.
+4. Превъртете до дъното и кликнете **Запази (Save)**.
+
+#### Стъпка 7: Настройка на приложението за Android TV (ExoPlayer срещу LibVLC)
+На устройства с **Jellyfin Android TV** (напр. телевизори и стикове с Google TV, Android TV, Fire TV):
+1. Отворете приложението на телевизора и влезте в **Настройки (⚙️)**.
+2. Изберете **Възпроизвеждане (Playback)** → **Тип видео плейър (Video player type)**:
+   * Превключете от **ExoPlayer** (по подразбиране) на **LibVLC**.
+   * **Защо:** ExoPlayer поддържа минимален авансов буфер (~2–3 секунди). При стрийминг на живо CDN сървърите на Булсатком понякога рестартират TCP сокета (`Error reading HTTP response: End of file`). Когато някое 4-секундно парче се забави със секунда, ExoPlayer изчерпва буфера си и картината замръзва/насича. **LibVLC** поддържа по-голям мрежов кеш, който безпроблемно поглъща тези микро-забавяния от CDN-а без никакво прекъсване на екрана.
+3. Уверете се, че **Качество на поточно предаване на живо (Live TV Quality)** е зададено на **Максимум / Автоматично**, за да не се прекодира видеото излишно.
 
 ---
 
@@ -192,6 +228,16 @@ If you see errors like:
 1. Check your Bulsatcom credentials in plugin settings
 2. Run the scheduled task manually from **Dashboard → Scheduled Tasks**
 3. Check Jellyfin logs for errors
+
+### Stream terminates after 1–2 hours ("SQLite Error 13: database or disk is full")
+* **Symptoms:** Live TV abruptly stops playing after extended continuous streaming (around 2 hours). Server log reports `SQLite Error 13: 'database or disk is full'` during `UPDATE "UserData"` and FFmpeg reports `failed to rename file ... .m3u8.tmp to ... No such file or directory`.
+* **Root Cause:** In **Dashboard → Playback → Transcoding**, the **Enable segment deletion** option was unchecked (`false`). FFmpeg ran in `event` mode, keeping thousands of `.ts` segments on disk (>7.5 GB) until the server disk reached 100% full.
+* **Solution:** Enable segment deletion under **Dashboard → Playback → Transcoding** (`EnableSegmentDeletion = true`) and set **Segment Keep Seconds** to `300` (5 minutes). See [Step 6](#step-6-prevent-transcode-cache-disk-bloat-automatic-segment-deletion) above for full instructions.
+
+### Stream stutters or micro-freezes on Android TV / Fire TV ("Error reading HTTP response: End of file")
+* **Symptoms:** Live TV playback stutters, pauses, or shows a buffering spinner every few minutes. Server FFmpeg log shows `Error reading HTTP response: End of file` and speed temporarily dropping below `1.0x` (e.g. `0.988x`).
+* **Root Cause:** Bulsatcom's CDN edge servers (Nimble Streamer) periodically reset HTTP TCP sockets mid-segment. The default **ExoPlayer** engine in Jellyfin Android TV has a minimal live buffer (~2–3 seconds), which instantly starves during the 1-second CDN reconnect.
+* **Solution:** In the **Jellyfin Android TV** app settings, change **Settings (⚙️) → Playback → Video player type** from **ExoPlayer** to **LibVLC**. LibVLC maintains a larger network cache that absorbs upstream CDN jitter seamlessly. See [Step 7](#step-7-android-tv-client-recommendation-exoplayer-vs-libvlc) above.
 
 ## Development
 
