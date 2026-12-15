@@ -31,11 +31,11 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
                 canvas.DrawRect(0, 0, Width, Height, bg);
             }
 
-            // Logo plate.
-            var plate = new SKRect(100, 36, 300, 136);
-            using (var plateBg = new SKPaint { IsAntialias = true, Color = new SKColor(255, 255, 255, 235) })
+            // Big logo plate: the channel must be recognisable at a glance.
+            var plate = new SKRect(28, 28, Width - 28, 348);
+            using (var plateBg = new SKPaint { IsAntialias = true, Color = new SKColor(255, 255, 255, 240) })
             {
-                canvas.DrawRoundRect(plate, 14, 14, plateBg);
+                canvas.DrawRoundRect(plate, 22, 22, plateBg);
             }
 
             if (!string.IsNullOrEmpty(logoPath) && File.Exists(logoPath))
@@ -45,7 +45,7 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
                     using var bmp = SKBitmap.Decode(logoPath);
                     if (bmp != null)
                     {
-                        var box = new SKRect(plate.Left + 10, plate.Top + 8, plate.Right - 10, plate.Bottom - 8);
+                        var box = new SKRect(plate.Left + 22, plate.Top + 22, plate.Right - 22, plate.Bottom - 22);
                         var scale = Math.Min(box.Width / bmp.Width, box.Height / bmp.Height);
                         var w = bmp.Width * scale;
                         var h = bmp.Height * scale;
@@ -60,26 +60,38 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
                     // A broken logo must not break the card.
                 }
             }
+            else
+            {
+                // No logo file: show the channel name large instead.
+                using var nameFont = new SKFont(FindTypeface(channelTitle, SKFontStyleWeight.Bold), 40);
+                using var namePaint = new SKPaint { IsAntialias = true, Color = new SKColor(30, 30, 30) };
+                var nameLines = Wrap(channelTitle, nameFont, plate.Width - 40, 3);
+                var nTop = plate.MidY - (nameLines.Count * 48) / 2f;
+                for (var i = 0; i < nameLines.Count; i++)
+                {
+                    canvas.DrawText(nameLines[i], (Width - nameFont.MeasureText(nameLines[i])) / 2, nTop + (i + 1) * 48 - 10, nameFont, namePaint);
+                }
+            }
 
-            // Title, wrapped and centred.
-            using var titleFont = new SKFont(FindTypeface(title, SKFontStyleWeight.Bold), 34);
+            // What is on: smaller title under the logo.
+            using var titleFont = new SKFont(FindTypeface(title, SKFontStyleWeight.Bold), 28);
             using var titlePaint = new SKPaint { IsAntialias = true, Color = SKColors.White };
-            var lines = Wrap(title, titleFont, Width - 70, 6);
-            var lineHeight = 42f;
-            var top = 190 + (260 - lines.Count * lineHeight) / 2;
+            var lines = Wrap(title, titleFont, Width - 56, 4);
+            var lineHeight = 36f;
+            var areaTop = 372f;
+            var areaHeight = Height - areaTop - 20;
+            var top = areaTop + (areaHeight - lines.Count * lineHeight) / 2;
             for (var i = 0; i < lines.Count; i++)
             {
                 var tw = titleFont.MeasureText(lines[i]);
-                canvas.DrawText(lines[i], (Width - tw) / 2, top + (i + 1) * lineHeight, titleFont, titlePaint);
+                canvas.DrawText(lines[i], (Width - tw) / 2, top + (i + 1) * lineHeight - 6, titleFont, titlePaint);
             }
 
-            // Channel and time at the bottom.
-            using var smallFont = new SKFont(FindTypeface(channelTitle, SKFontStyleWeight.Normal), 24);
-            using var smallPaint = new SKPaint { IsAntialias = true, Color = new SKColor(255, 255, 255, 215) };
-            DrawCentered(canvas, Fit(channelTitle, smallFont, Width - 60), smallFont, smallPaint, 520);
             if (!string.IsNullOrWhiteSpace(timeText))
             {
-                DrawCentered(canvas, timeText, smallFont, smallPaint, 556);
+                using var smallFont = new SKFont(FindTypeface(timeText, SKFontStyleWeight.Normal), 22);
+                using var smallPaint = new SKPaint { IsAntialias = true, Color = new SKColor(255, 255, 255, 200) };
+                DrawCentered(canvas, timeText, smallFont, smallPaint, Height - 18);
             }
 
             using var image = surface.Snapshot();
