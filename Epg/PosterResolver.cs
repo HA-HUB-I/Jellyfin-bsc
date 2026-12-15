@@ -212,7 +212,13 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
         {
             EnsureLoaded();
             var key = Key(title);
-            return key.Length > 0 && _cache.TryGetValue(key, out var e) && !string.IsNullOrEmpty(e.Url) ? e.Url : null;
+            if (key.Length == 0 || !_cache.TryGetValue(key, out var e) || string.IsNullOrEmpty(e.Url))
+            {
+                return null;
+            }
+
+            // TMDb "original" images are several MB; a guide card never needs more than w342.
+            return e.Url.Replace("/t/p/original/", "/t/p/w342/", StringComparison.Ordinal);
         }
 
         public bool NeedsLookup(string key)
@@ -239,9 +245,9 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
 
         /// <summary>
         /// Resolves the given (key, title) pairs one by one until the time budget is used up.
-        /// Returns the number of new poster hits.
+        /// Returns the number of new poster hits and of titles checked.
         /// </summary>
-        public async Task<int> ResolveBatchAsync(
+        public async Task<(int Hits, int Done)> ResolveBatchAsync(
             IReadOnlyList<KeyValuePair<string, string>> pending,
             TimeSpan budget,
             Func<bool> shouldPause,
@@ -297,7 +303,7 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
             Save();
             _logger.LogInformation("Poster lookup: {Done} titles checked, {Hits} new posters, {Left} left, cache has {Total} posters",
                 done, hits, Math.Max(0, pending.Count - done), CachedHits);
-            return hits;
+            return (hits, done);
         }
 
         private async Task<(string? Url, string? Source)> LookupAsync(string title, CancellationToken ct)

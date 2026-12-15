@@ -1319,11 +1319,11 @@ namespace Jellyfin.Plugin.BulsatcomChannel
             _logger.LogInformation("Poster lookup: {Pending} titles need a lookup", pending.Count);
             progress?.Report(10);
 
-            int hits = 0;
+            int hits = 0, done = 0;
             if (pending.Count > 0)
             {
                 var budget = TimeSpan.FromMinutes(Math.Clamp(config.PosterBudgetMinutes, 1, 60));
-                hits = await resolver.ResolveBatchAsync(
+                (hits, done) = await resolver.ResolveBatchAsync(
                     pending,
                     budget,
                     () => config.PausePosterLookupDuringPlayback && _sessionManager.Sessions.Any(s => s.NowPlayingItem != null),
@@ -1333,7 +1333,7 @@ namespace Jellyfin.Plugin.BulsatcomChannel
             TrimCardCache(Path.Combine(dataPath, "poster_cards"), config.PosterCardCacheMaxMb);
             progress?.Report(90);
 
-            if (hits >= 40 || (hits > 0 && pending.Count <= 60))
+            if (hits >= 10 || (hits > 0 && pending.Count - done <= 60))
             {
                 _logger.LogInformation("{Hits} new posters found, regenerating the EPG", hits);
                 try
@@ -1343,6 +1343,19 @@ namespace Jellyfin.Plugin.BulsatcomChannel
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Could not queue EPG regeneration");
+                }
+            }
+
+            // More titles waiting: continue right away instead of waiting for the next 30 minute trigger.
+            if (done > 0 && pending.Count - done > 0 && !cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    _taskManager.QueueScheduledTask<BulsatcomPosterTask>();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Could not queue the next poster lookup batch");
                 }
             }
 
