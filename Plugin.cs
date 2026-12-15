@@ -516,6 +516,20 @@ namespace Jellyfin.Plugin.BulsatcomChannel
                 },
                 new PluginPageInfo
                 {
+                    DisplayName = "Bulsatcom ТВ",
+                    Name = "BulsatcomTvPage",
+                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.tvPage.html",
+                    EnableInMainMenu = true,
+                    MenuSection = "livetv",
+                    MenuIcon = "tv"
+                },
+                new PluginPageInfo
+                {
+                    Name = "BulsatcomTvPageJs",
+                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.tvPage.js"
+                },
+                new PluginPageInfo
+                {
                     Name = "BulsatcomConfigPageJs",
                     EmbeddedResourcePath = GetType().Namespace + ".Configuration.configPage.js"
                 }

@@ -207,6 +207,26 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
             }
         }
 
+        /// <summary>Reads (entries, hits) from the cache file without needing a resolver instance.</summary>
+        public static (int Entries, int Hits) ReadStats(string dataFolder)
+        {
+            try
+            {
+                var path = Path.Combine(dataFolder, "posters_cache.json");
+                if (!File.Exists(path))
+                {
+                    return (0, 0);
+                }
+
+                var map = JsonSerializer.Deserialize<Dictionary<string, PosterEntry>>(File.ReadAllText(path));
+                return map == null ? (0, 0) : (map.Count, map.Values.Count(v => !string.IsNullOrEmpty(v.Url)));
+            }
+            catch
+            {
+                return (0, 0);
+            }
+        }
+
         /// <summary>Returns the poster URL for a title if the cache has a fresh hit, otherwise null.</summary>
         public string? GetCachedUrl(string? title)
         {
