@@ -1307,8 +1307,19 @@ namespace Jellyfin.Plugin.BulsatcomChannel
             // Soonest-airing titles first, so the visible part of the guide gets posters before next week's.
             var pending = new List<KeyValuePair<string, string>>();
             var seen = new HashSet<string>();
-            foreach (var prog in (doc.Root?.Elements("programme") ?? Enumerable.Empty<XElement>())
-                         .OrderBy(p => (string?)p.Attribute("start"), StringComparer.Ordinal))
+            var nowUtc = DateTimeOffset.UtcNow;
+            var upcoming = (doc.Root?.Elements("programme") ?? Enumerable.Empty<XElement>())
+                .Select(p => new
+                {
+                    El = p,
+                    Ok = EpgEnricher.TryParseXmltvTime((string?)p.Attribute("start"), out var st) & EpgEnricher.TryParseXmltvTime((string?)p.Attribute("stop"), out var en),
+                    Start = EpgEnricher.TryParseXmltvTime((string?)p.Attribute("start"), out var st2) ? st2 : DateTimeOffset.MaxValue,
+                    Stop = EpgEnricher.TryParseXmltvTime((string?)p.Attribute("stop"), out var en2) ? en2 : DateTimeOffset.MinValue
+                })
+                .Where(x => x.Ok && x.Stop > nowUtc)
+                .OrderBy(x => x.Start)
+                .Select(x => x.El);
+            foreach (var prog in upcoming)
             {
                 var title = prog.Element("title")?.Value;
                 var cats = prog.Elements("category").Select(c => c.Value).ToList();
