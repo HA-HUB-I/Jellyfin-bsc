@@ -43,5 +43,11 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Configuration
 
         // Stream Continuity & HLS Proxy settings
         public bool EnableHlsProxy { get; set; } = true;
+
+        // EPG posters: cascade lookup (Jellyfin metadata providers, TVmaze, Wikipedia) + generated cards
+        public bool EnablePosters { get; set; } = true;
+        public int PosterBudgetMinutes { get; set; } = 8;
+        public int PosterCardCacheMaxMb { get; set; } = 150;
+        public bool PausePosterLookupDuringPlayback { get; set; } = false;
     }
 }

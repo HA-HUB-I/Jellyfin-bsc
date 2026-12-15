@@ -8,7 +8,40 @@ This plugin for Jellyfin periodically generates an M3U playlist and an XMLTV EPG
 >
 > **BG:** Този проект е независима open-source разработка с отворен код и **няма никаква връзка, одобрение, спонсорство или обвързаност с „Булсатком“ ЕАД**. Добавката **НЕ предоставя, НЕ излъчва, НЕ хоства, НЕ препредава и НЕ продава телевизионни потоци, IPTV абонаменти или съдържание**. Тя представлява единствено софтуерен инструмент за съществуващи абонати на Булсатком, който им позволява да генерират локални файлове с плейлисти и програмно ръководство за лична, законна употреба чрез собствените им потребителски данни за достъп.
 
+## Features
+
+- **M3U playlist + XMLTV guide** generated from your Bulsatcom account, ready for Jellyfin Live TV.
+- **Accurate "now / next"**: Bulsatcom's own current and next programme is cached locally (hourly snapshot) and used as the authority. The external multi-day guide only fills the later hours and is corrected where it disagrees (different show or shifted start times).
+- **A picture for every programme**: a real poster when one is found (Jellyfin metadata providers such as TMDb, then TVmaze, then Wikipedia), otherwise a generated card with a large channel logo and the programme title.
+- **Channel logos** for all 266 channels (TV and radio) served from the plugin.
+- **Bulsatcom TV page** (web / phone): all channels with now / next, progress bar, search, genre filter and the 24 h schedule of a channel.
+- **Seamless 24/7 playback**: HLS proxy that rotates the Bulsatcom token every 50 minutes.
+- **Safe file handling**: atomic writes, change detection, guide refresh only when something changed.
+- Season / episode and long descriptions from Bulsatcom are added when available, PG18 channels are tagged, genres are mapped to Jellyfin's Movies / Series / Sports / News / Kids filters.
+
 ## Screenshots
+
+**Jellyfin for Android TV / Fire TV - Live TV "On now".** Posters where they were found (here *Викингът* and *Дивергенти*), a channel card otherwise:
+
+<p align="center">
+  <img src="screenshot/tv-home.jpg" width="48%" alt="Jellyfin for Android TV: Live TV on now" />
+  &nbsp;
+  <img src="screenshot/tv-focus.jpg" width="48%" alt="Jellyfin for Android TV: focused card" />
+</p>
+
+**Programmes without a poster get a card** with the channel logo, so you always see which channel it is, and the programme title below:
+
+<p align="center">
+  <img src="screenshot/poster-cards.png" alt="Generated poster cards for programmes without a real poster" />
+</p>
+
+**Bulsatcom TV page** (Dashboard → Plugins → Bulsatcom Channel → *Open Bulsatcom TV*): now / next for every channel, with search and genre filter. *(Preview rendered from live plugin data.)*
+
+<p align="center">
+  <img src="screenshot/web-tv-page.png" alt="Bulsatcom TV page with now and next" />
+</p>
+
+**Jellyfin web / mobile app:**
 
 <p align="center">
   <img src="screenshot/Channel.jpg" width="31%" alt="Live TV Channels" />
@@ -20,7 +53,26 @@ This plugin for Jellyfin periodically generates an M3U playlist and an XMLTV EPG
 
 ## How it works
 
-This plugin runs as a scheduled task within Jellyfin. It logs into the Bulsatcom API, fetches the channel list and program guide, and saves the data as `bulsat.m3u` and `bulsat.xml` files in the plugin's data directory.
+The plugin runs scheduled tasks inside Jellyfin. It logs into the Bulsatcom API, fetches the channel list and what is on air, and writes `bulsat1.m3u` and `bulsat1.xml` (names configurable) to the plugin's data directory.
+
+**Where the guide data comes from**
+
+| Source | What it gives | Used for |
+|---|---|---|
+| Bulsatcom `/live` | the programme on air now, for every channel | cached, authoritative |
+| Bulsatcom `/epg/short` (`nownext`) | current and next programme, season / episode | cached, authoritative |
+| External XMLTV (default `epgshare01`) | several days of schedule | later hours, corrected by the Bulsatcom data |
+| TMDb / TVmaze / Wikipedia | posters | programme pictures |
+
+Bulsatcom no longer exposes a full-day schedule through its API (`1day` / `1week` are refused), which is why an external guide is still needed for the later hours.
+
+**Scheduled tasks** (Dashboard → Scheduled Tasks → Live TV):
+
+| Task | Default | What it does |
+|---|---|---|
+| Generate Bulsatcom Files | every 12 h, and after each snapshot that changed something | writes the M3U and XMLTV, merges the sources, adds posters, refreshes the guide if anything changed |
+| Snapshot Bulsatcom now/next | every hour | caches what Bulsatcom reports for every channel |
+| Find Bulsatcom EPG posters | every 30 min | searches posters for upcoming titles (1 request / second, continues until the backlog is done) |
 
 ## Installation
 
@@ -47,13 +99,24 @@ This plugin runs as a scheduled task within Jellyfin. It logs into the Bulsatcom
 
 ## Configuration
 
-1. Go to **Plugins** in Jellyfin dashboard
-2. Find "Bulsatcom File Generator" and click **Settings**
-3. Enter your Bulsatcom credentials:
-   - **Username:** Your Bulsatcom username
-   - **Password:** Your Bulsatcom password
-   - **API URL:** Default is correct for most users
-   - **OS Type:** Choose between PC Web (0) or Samsung TV (1)
+Open **Dashboard → Plugins → Bulsatcom Channel**:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Username / Password | - | your Bulsatcom account |
+| M3U / EPG file name | `bulsat.m3u` / `bulsat.xml` | names of the generated files |
+| External EPG source URL | epgshare01 BG | multi-day XMLTV (or `.xml.gz`); leave empty to use only Bulsatcom now / next |
+| Enable automatic file generation | on | the scheduled generation |
+| Smart guide refresh | on | refresh the Jellyfin guide only when the EPG changed |
+| File update interval | 12 h | how often the files are regenerated |
+| Channel stream cache | 4 h | how long stream sources are kept without calling the API |
+| HLS proxy | on | seamless 24/7 streams (token rotation at minute 50) |
+| Add a poster to every programme | on | real posters + generated cards |
+| Poster lookup time per run | 8 min | time budget of one poster search run |
+| Poster card cache limit | 150 MB | oldest generated cards are removed above this size |
+| Pause poster search while someone is watching | off | the search is light, normally leave it off |
+
+The same page shows the **status** (last EPG, found posters, card cache size) and buttons to *snapshot now/next*, *regenerate the EPG*, *search posters*, *clear poster cards* and *forget found posters*.
 
 ## Usage
 
@@ -64,6 +127,27 @@ This plugin runs as a scheduled task within Jellyfin. It logs into the Bulsatcom
 3. Configure your Live TV settings:
    - **M3U Tuner:** Point to the generated `.m3u` file path
    - **XMLTV EPG:** Point to the generated `.xml` file path
+
+## HTTP endpoints
+
+| Endpoint | Access | Returns |
+|---|---|---|
+| `/Plugins/Bulsatcom/Stream/{channelId}` | open | HLS playlist (or redirect) for a channel |
+| `/Plugins/Bulsatcom/Logos/{epg_name}.png` | open | channel logo |
+| `/Plugins/Bulsatcom/Poster?c={epg_name}&t={title}` | open | generated poster card |
+| `/Plugins/Bulsatcom/NowNext` | signed-in user | now and next for every channel (JSON) |
+| `/Plugins/Bulsatcom/Schedule?channel={epg_name}&hours=24` | signed-in user | schedule of one channel (JSON) |
+| `/Plugins/Bulsatcom/Status`, `POST /Plugins/Bulsatcom/Actions/{name}` | administrator | numbers and maintenance actions of the settings page |
+
+> The Bulsatcom TV page is a Jellyfin web page, so it works in the browser and in the Jellyfin mobile app. The native **Android TV / Fire TV** app does not show plugin pages; there the posters appear in the normal Live TV guide and "On now" row.
+
+## Какво е ново във v1.3 / What's new in v1.3
+
+- Bulsatcom now/next се кешира локално и е водещ източник; външната програма се коригира при разминаване (друго предаване или изместено начало).
+- Постер за всяко предаване: реален (TMDb, TVmaze, Wikipedia) или карта с голямо лого на канала и заглавие.
+- Страница „Bulsatcom TV“ със сега / следва, търсене, жанрове и програма на канала.
+- Нови настройки и бутони за поддръжка на страницата на плъгина.
+- Season / episode и пълно описание, когато Bulsatcom ги дава.
 
 ## 🚀 Best Practices for Stable Live TV Streaming / Препоръки за стабилно гледане
 

@@ -50,7 +50,7 @@
                 <div class="inputContainer">
                     <label class="inputLabel inputLabelUnfocused" for="EpgSourceUrl">External EPG Source URL (XMLTV or XML.GZ)</label>
                     <input is="emby-input" type="text" id="EpgSourceUrl" name="EpgSourceUrl" placeholder="https://epgshare01.online/epgshare01/epg_ripper_BG1.xml.gz" class="emby-input"/>
-                    <div class="fieldDescription">Multi-day Bulgarian XMLTV EPG source to download and merge (e.g. epgshare01). If left blank, uses Bulsatcom live info.</div>
+                    <div class="fieldDescription">Multi-day Bulgarian XMLTV EPG source (e.g. epgshare01). Bulsatcom only reports what is on now and next, so this fills the later hours; where it disagrees with Bulsatcom, Bulsatcom wins. If left blank, only Bulsatcom now/next is used.</div>
                 </div>
 
                   <div id="status" class="status">
@@ -83,6 +83,68 @@
                     <label class="inputLabel inputLabelUnfocused" for="ChannelCacheDurationHours">Channel Stream Cache Duration (Hours)</label>
                     <input is="emby-input" type="number" id="ChannelCacheDurationHours" name="ChannelCacheDurationHours" min="1" max="24" class="emby-input"/>
                     <div class="fieldDescription">Duration to keep channel stream sources in memory without calling Bulsatcom API (recommended: 4 hours)</div>
+                </div>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="EnableHlsProxy" />
+                        <span>HLS proxy (seamless 24/7 streams)</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">Serves rewritten HLS playlists and rotates the Bulsatcom token every 50 minutes so playback does not drop after an hour.</div>
+                </div>
+
+                <div class="verticalSection">
+                    <div class="sectionTitleContainer flex align-items-center">
+                        <h2 class="sectionTitle">Programme posters</h2>
+                    </div>
+                </div>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="EnablePosters" />
+                        <span>Add a poster to every programme</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">Real posters are searched by title (Jellyfin metadata providers such as TMDb, then TVmaze, then Wikipedia). Programmes without one get a card with the channel logo and the programme title.</div>
+                </div>
+
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="PosterBudgetMinutes">Poster lookup time per run (minutes)</label>
+                    <input is="emby-input" type="number" id="PosterBudgetMinutes" name="PosterBudgetMinutes" min="1" max="60" class="emby-input"/>
+                    <div class="fieldDescription">Searches are throttled to one per second. The task continues by itself until every title is checked (recommended: 8).</div>
+                </div>
+
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="PosterCardCacheMaxMb">Poster card cache limit (MB)</label>
+                    <input is="emby-input" type="number" id="PosterCardCacheMaxMb" name="PosterCardCacheMaxMb" min="10" max="2000" class="emby-input"/>
+                    <div class="fieldDescription">Generated cards are kept on disk; the oldest are removed above this size (recommended: 150).</div>
+                </div>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="PausePosterLookupDuringPlayback" />
+                        <span>Pause poster search while someone is watching</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">The search is light, so it is normally safe to leave this off.</div>
+                </div>
+
+                <div class="verticalSection">
+                    <div class="sectionTitleContainer flex align-items-center">
+                        <h2 class="sectionTitle">Status and maintenance</h2>
+                    </div>
+                </div>
+
+                <div style="margin-bottom: 1em;">
+                    <a is="emby-linkbutton" class="raised emby-button" href="#/configurationpage?name=BulsatcomTvPage"><span>Open Bulsatcom TV (now/next list)</span></a>
+                </div>
+
+                <div id="bscStats" style="padding: 1em; background-color: rgba(255,255,255,0.05); border-radius: 6px; margin-bottom: 1em; line-height: 1.7;">Loading...</div>
+
+                <div style="display:flex; flex-wrap:wrap; gap:0.6em; margin-bottom: 1.5em;">
+                    <button is="emby-button" type="button" class="raised emby-button" data-bsc-action="snapshot"><span>Snapshot now/next</span></button>
+                    <button is="emby-button" type="button" class="raised emby-button" data-bsc-action="regenerate"><span>Regenerate EPG</span></button>
+                    <button is="emby-button" type="button" class="raised emby-button" data-bsc-action="poster-lookup"><span>Search posters</span></button>
+                    <button is="emby-button" type="button" class="raised emby-button" data-bsc-action="clear-cards"><span>Clear poster cards</span></button>
+                    <button is="emby-button" type="button" class="raised emby-button" data-bsc-action="clear-poster-cache"><span>Forget found posters</span></button>
                 </div>
 
                 <div class="verticalSection">

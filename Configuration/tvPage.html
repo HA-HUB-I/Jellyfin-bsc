@@ -1,0 +1,47 @@
+<div id="BulsatcomTvPage"
+     data-role="page"
+     data-title="Bulsatcom TV"
+     class="page type-interior BulsatcomTvPage"
+     data-require="emby-input,emby-button"
+     data-controller="__plugin/BulsatcomTvPageJs">
+
+    <style>
+        .bscTv { padding: 1em 2%; }
+        .bscTv h1 { margin: 0.2em 0 0.6em; font-size: 1.6em; overflow-wrap: anywhere; }
+        .bscTv { box-sizing: border-box; max-width: 100%; overflow-x: hidden; }
+        .bscBar { display: flex; flex-wrap: wrap; gap: 0.5em; margin-bottom: 1em; align-items: center; }
+        .bscBar input { flex: 1 1 10em; min-width: 0; box-sizing: border-box; padding: 0.7em 0.9em; border-radius: 6px; border: 1px solid #444; background: rgba(0,0,0,0.35); color: inherit; font-size: 1em; }
+        .bscChip { padding: 0.45em 0.9em; border-radius: 99px; background: rgba(255,255,255,0.09); cursor: pointer; font-size: 0.9em; user-select: none; }
+        .bscChip.active { background: #00a4dc; color: #fff; }
+        .bscGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17em, 100%), 1fr)); gap: 0.9em; }
+        .bscCard { min-width: 0; display: flex; gap: 0.8em; background: rgba(255,255,255,0.06); border-radius: 10px; overflow: hidden; cursor: pointer; }
+        .bscPoster { width: 6.2em; min-height: 9.3em; background: #222 center/cover no-repeat; flex: none; }
+        .bscBody { padding: 0.7em 0.7em 0.7em 0; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.25em; }
+        .bscHead { display: flex; align-items: center; gap: 0.5em; }
+        .bscHead img { height: 1.7em; max-width: 4.5em; object-fit: contain; background: #fff; border-radius: 4px; padding: 2px; }
+        .bscNum { opacity: 0.6; font-size: 0.8em; }
+        .bscNowT { font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+        .bscTime { opacity: 0.7; font-size: 0.82em; }
+        .bscProg { height: 4px; background: rgba(255,255,255,0.15); border-radius: 2px; overflow: hidden; }
+        .bscProg > div { height: 100%; background: #00a4dc; }
+        .bscNext { opacity: 0.75; font-size: 0.85em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+        .bscBtns { margin-top: auto; display: flex; gap: 0.5em; font-size: 0.82em; }
+        .bscBtns a { color: #00a4dc; cursor: pointer; }
+        .bscSched { grid-column: 1 / -1; background: rgba(0,0,0,0.25); border-radius: 10px; padding: 0.8em 1em; }
+        .bscSched div { padding: 0.3em 0; border-bottom: 1px solid rgba(255,255,255,0.07); display: flex; gap: 0.8em; }
+        .bscSched b { min-width: 3.2em; font-weight: 500; opacity: 0.8; }
+        .bscEmpty { opacity: 0.7; padding: 2em 0; }
+    </style>
+
+    <div data-role="content">
+        <div class="content-primary bscTv">
+            <h1>Bulsatcom TV - сега и следва</h1>
+            <div class="bscBar">
+                <input type="search" class="bscSearch" placeholder="Търси канал или предаване..." />
+            </div>
+            <div class="bscBar bscGenres"></div>
+            <div class="bscGrid"></div>
+            <div class="bscEmpty" hidden>Няма резултати.</div>
+        </div>
+    </div>
+</div>

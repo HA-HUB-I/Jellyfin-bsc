@@ -159,6 +159,114 @@ namespace Jellyfin.Plugin.BulsatcomChannel
         }
 
         /// <summary>
+        /// Gets the current and next programme of one channel (POST /epg/short, epg=nownext).
+        /// Returns an empty list when the channel is unknown or the endpoint refuses the request.
+        /// </summary>
+        public async Task<List<BulsatcomNowNextProgramme>> GetNowNextAsync(string session, string epgName, CancellationToken cancellationToken)
+        {
+            var result = new List<BulsatcomNowNextProgramme>();
+            if (string.IsNullOrWhiteSpace(epgName))
+            {
+                return result;
+            }
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{ApiUrl}/epg/short")
+            {
+                Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    { "epg", "nownext" },
+                    { "channel", epgName }
+                })
+            };
+            request.Headers.TryAddWithoutValidation("SSBULSATAPI", session);
+
+            using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized ||
+                response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            {
+                throw new UnauthorizedAccessException("Bulsatcom session expired or unauthorized (epg/short)");
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return result;
+            }
+
+            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return result;
+            }
+
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return result;
+            }
+
+            if (doc.RootElement.TryGetProperty("login_error", out _))
+            {
+                throw new UnauthorizedAccessException("Bulsatcom session rejected (epg/short login_error)");
+            }
+
+            if (!doc.RootElement.TryGetProperty(epgName, out var channelEl) ||
+                channelEl.ValueKind != JsonValueKind.Object ||
+                !channelEl.TryGetProperty("programme", out var progsEl) ||
+                progsEl.ValueKind != JsonValueKind.Array)
+            {
+                return result;
+            }
+
+            foreach (var p in progsEl.EnumerateArray())
+            {
+                if (p.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                var prog = new BulsatcomNowNextProgramme
+                {
+                    Title = GetString(p, "title"),
+                    Description = GetString(p, "desc"),
+                    LongDescription = GetString(p, "long_desc"),
+                    Start = GetString(p, "start"),
+                    Stop = GetString(p, "stop"),
+                    Image = GetString(p, "image"),
+                    Season = GetInt(p, "season"),
+                    Episode = GetInt(p, "episode")
+                };
+
+                if (p.TryGetProperty("category", out var catEl) && catEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var c in catEl.EnumerateArray())
+                    {
+                        if (c.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(c.GetString()))
+                        {
+                            prog.Categories.Add(c.GetString()!);
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(prog.Title))
+                {
+                    result.Add(prog);
+                }
+            }
+
+            return result;
+        }
+
+        private static string? GetString(JsonElement el, string name)
+        {
+            return el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        }
+
+        private static int? GetInt(JsonElement el, string name)
+        {
+            return el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) && i > 0 ? i : null;
+        }
+
+        /// <summary>
         /// Encrypt password using AES ECB mode
         /// </summary>
         private string EncryptPassword(string password, string key)
@@ -205,6 +313,22 @@ namespace Jellyfin.Plugin.BulsatcomChannel
 
         [JsonPropertyName("stopts")]
         public long? StopTs { get; set; }
+    }
+
+    /// <summary>
+    /// A programme returned by the Bulsatcom /epg/short (nownext) endpoint.
+    /// </summary>
+    public class BulsatcomNowNextProgramme
+    {
+        public string? Title { get; set; }
+        public string? Description { get; set; }
+        public string? LongDescription { get; set; }
+        public string? Start { get; set; }
+        public string? Stop { get; set; }
+        public string? Image { get; set; }
+        public int? Season { get; set; }
+        public int? Episode { get; set; }
+        public List<string> Categories { get; } = new List<string>();
     }
 
     /// <summary>

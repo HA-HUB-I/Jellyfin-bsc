@@ -10,9 +10,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using Jellyfin.Plugin.BulsatcomChannel.Configuration;
+using Jellyfin.Plugin.BulsatcomChannel.Epg;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Tasks;
@@ -44,6 +47,32 @@ namespace Jellyfin.Plugin.BulsatcomChannel
         public override string Description => "Generates M3U and EPG files from Bulsatcom IPTV service";
 
         public static Plugin? Instance { get; private set; }
+
+        /// <summary>Poster lookup cache/resolver, created lazily by the scheduled tasks.</summary>
+        public PosterResolver? Posters { get; set; }
+
+        /// <summary>Local cache of the programmes Bulsatcom itself reports.</summary>
+        public ScheduleStore? Schedule { get; set; }
+
+        public string? GetCachedChannelTitle(string epgName)
+        {
+            lock (_cacheLock)
+            {
+                return _cachedChannels?.FirstOrDefault(c => string.Equals(c.EpgName, epgName, StringComparison.OrdinalIgnoreCase))?.Title;
+            }
+        }
+
+        /// <summary>The last Bulsatcom API session obtained while fetching channels (may be null or stale).</summary>
+        public string? CachedSession
+        {
+            get
+            {
+                lock (_cacheLock)
+                {
+                    return _cachedSession;
+                }
+            }
+        }
         private bool _disposed = false;
 
         private readonly object _cacheLock = new object();
@@ -487,6 +516,17 @@ namespace Jellyfin.Plugin.BulsatcomChannel
                 },
                 new PluginPageInfo
                 {
+                    DisplayName = "Bulsatcom TV",
+                    Name = "BulsatcomTvPage",
+                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.tvPage.html"
+                },
+                new PluginPageInfo
+                {
+                    Name = "BulsatcomTvPageJs",
+                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.tvPage.js"
+                },
+                new PluginPageInfo
+                {
                     Name = "BulsatcomConfigPageJs",
                     EmbeddedResourcePath = GetType().Namespace + ".Configuration.configPage.js"
                 }
@@ -502,15 +542,18 @@ namespace Jellyfin.Plugin.BulsatcomChannel
         private readonly ILogger<BulsatcomScheduledTask> _logger;
         private readonly IServerConfigurationManager _configManager;
         private readonly ITaskManager _taskManager;
+        private readonly IProviderManager _providerManager;
 
         public BulsatcomScheduledTask(
             ILogger<BulsatcomScheduledTask> logger,
             IServerConfigurationManager configManager,
-            ITaskManager taskManager)
+            ITaskManager taskManager,
+            IProviderManager providerManager)
         {
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _configManager = configManager ?? throw new ArgumentNullException(nameof(configManager));
             _taskManager = taskManager ?? throw new ArgumentNullException(nameof(taskManager));
+            _providerManager = providerManager ?? throw new ArgumentNullException(nameof(providerManager));
         }
 
         public string Name => "Generate Bulsatcom Files";
@@ -852,6 +895,39 @@ namespace Jellyfin.Plugin.BulsatcomChannel
                         _logger.LogInformation("Added {Count} current program listings from Bulsatcom API", apiProgCount);
                     }
 
+                    // Enrichment: next programme for single-entry channels, posters on every programme, now/next json.
+                    try
+                    {
+                        if (config.EnablePosters)
+                        {
+                            pluginInstance.Posters ??= new PosterResolver(_logger, _providerManager, dataPath);
+                        }
+
+                        var enricher = new EpgEnricher(_logger, baseUrl, config.EnablePosters ? pluginInstance.Posters : null);
+                        // Bulsatcom is the authority for what is on air: cache its now/next and correct the external guide with it.
+                        var schedule = pluginInstance.Schedule ??= new ScheduleStore(_logger, dataPath);
+                        enricher.IngestCurrent(targetChannels, schedule);
+                        await enricher.PollNowNextAsync(targetChannels, pluginInstance.CachedSession, schedule, TimeSpan.FromMinutes(30), TimeSpan.FromSeconds(150), cancellationToken).ConfigureAwait(false);
+                        enricher.Reconcile(tvElement, targetChannels, schedule, EnhanceProgramCategories);
+                        schedule.Save();
+
+                        if (config.EnablePosters)
+                        {
+                            var (real, card) = enricher.AddPosterIcons(tvElement, targetChannels.Where(c => c.EpgName != null).ToDictionary(c => c.EpgName!, c => c.Title ?? c.EpgName!, StringComparer.OrdinalIgnoreCase));
+                            _logger.LogInformation("Poster icons added: {Real} real posters, {Card} generated cards", real, card);
+                        }
+
+                        enricher.WriteNowNext(tvElement, targetChannels, Path.Combine(dataPath, "nownext.json"));
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "EPG enrichment failed, the plain EPG is still written");
+                    }
+
                     var settings = new System.Xml.XmlWriterSettings
                     {
                         Indent = true,
@@ -1174,6 +1250,266 @@ namespace Jellyfin.Plugin.BulsatcomChannel
                 {
                     Type = TaskTriggerInfoType.IntervalTrigger,
                     IntervalTicks = TimeSpan.FromHours(12).Ticks
+                }
+            };
+        }
+    }
+
+    /// <summary>
+    /// Background task that looks up real posters for the programme titles in the generated EPG.
+    /// It is throttled and time-boxed, pauses while someone is watching, and only regenerates the EPG
+    /// (which refreshes the guide) once enough new posters were found.
+    /// </summary>
+    public class BulsatcomPosterTask : IScheduledTask
+    {
+        private readonly ILogger<BulsatcomPosterTask> _logger;
+        private readonly IProviderManager _providerManager;
+        private readonly ISessionManager _sessionManager;
+        private readonly ITaskManager _taskManager;
+
+        public BulsatcomPosterTask(
+            ILogger<BulsatcomPosterTask> logger,
+            IProviderManager providerManager,
+            ISessionManager sessionManager,
+            ITaskManager taskManager)
+        {
+            _logger = logger;
+            _providerManager = providerManager;
+            _sessionManager = sessionManager;
+            _taskManager = taskManager;
+        }
+
+        public string Name => "Find Bulsatcom EPG posters";
+        public string Description => "Looks up posters for programme titles (TMDb/Jellyfin providers, TVmaze, Wikipedia) and caches them";
+        public string Category => "Live TV";
+        public string Key => "BulsatcomPosterLookup";
+
+        public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
+        {
+            var plugin = Plugin.Instance;
+            var config = plugin?.Configuration;
+            if (plugin == null || config == null || !config.EnablePosters)
+            {
+                return;
+            }
+
+            var dataPath = plugin.DataFolderPath;
+            var epgPath = Path.Combine(dataPath, config.EpgFileName);
+            if (!File.Exists(epgPath))
+            {
+                _logger.LogInformation("EPG file not generated yet, skipping poster lookup");
+                return;
+            }
+
+            plugin.Posters ??= new PosterResolver(_logger, _providerManager, dataPath);
+            var resolver = plugin.Posters;
+
+            XDocument doc;
+            try
+            {
+                doc = XDocument.Load(epgPath);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not read EPG file for poster lookup");
+                return;
+            }
+
+            // Soonest-airing titles first, so the visible part of the guide gets posters before next week's.
+            var pending = new List<KeyValuePair<string, string>>();
+            var seen = new HashSet<string>();
+            var nowUtc = DateTimeOffset.UtcNow;
+            var upcoming = (doc.Root?.Elements("programme") ?? Enumerable.Empty<XElement>())
+                .Select(p => new
+                {
+                    El = p,
+                    Ok = EpgEnricher.TryParseXmltvTime((string?)p.Attribute("start"), out var st) & EpgEnricher.TryParseXmltvTime((string?)p.Attribute("stop"), out var en),
+                    Start = EpgEnricher.TryParseXmltvTime((string?)p.Attribute("start"), out var st2) ? st2 : DateTimeOffset.MaxValue,
+                    Stop = EpgEnricher.TryParseXmltvTime((string?)p.Attribute("stop"), out var en2) ? en2 : DateTimeOffset.MinValue
+                })
+                .Where(x => x.Ok && x.Stop > nowUtc)
+                .OrderBy(x => x.Start)
+                .Select(x => x.El);
+            foreach (var prog in upcoming)
+            {
+                var title = prog.Element("title")?.Value;
+                var cats = prog.Elements("category").Select(c => c.Value).ToList();
+                if (!PosterResolver.IsEligible(title, cats))
+                {
+                    continue;
+                }
+
+                var key = PosterResolver.Key(title);
+                if (seen.Add(key) && resolver.NeedsLookup(key))
+                {
+                    pending.Add(new KeyValuePair<string, string>(key, title!));
+                }
+            }
+
+            _logger.LogInformation("Poster lookup: {Pending} titles need a lookup", pending.Count);
+            progress?.Report(10);
+
+            int hits = 0, done = 0;
+            if (pending.Count > 0)
+            {
+                var budget = TimeSpan.FromMinutes(Math.Clamp(config.PosterBudgetMinutes, 1, 60));
+                (hits, done) = await resolver.ResolveBatchAsync(
+                    pending,
+                    budget,
+                    () => config.PausePosterLookupDuringPlayback && _sessionManager.Sessions.Any(s => s.NowPlayingItem != null),
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            TrimCardCache(Path.Combine(dataPath, "poster_cards"), config.PosterCardCacheMaxMb);
+            progress?.Report(90);
+
+            if (hits >= 10 || (hits > 0 && pending.Count - done <= 60))
+            {
+                _logger.LogInformation("{Hits} new posters found, regenerating the EPG", hits);
+                try
+                {
+                    _taskManager.QueueScheduledTask<BulsatcomScheduledTask>();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not queue EPG regeneration");
+                }
+            }
+
+            // More titles waiting: continue right away instead of waiting for the next 30 minute trigger.
+            if (done > 0 && pending.Count - done > 0 && !cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    _taskManager.QueueScheduledTask<BulsatcomPosterTask>();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Could not queue the next poster lookup batch");
+                }
+            }
+
+            progress?.Report(100);
+        }
+
+        private void TrimCardCache(string dir, int maxMb)
+        {
+            try
+            {
+                if (!Directory.Exists(dir))
+                {
+                    return;
+                }
+
+                var files = new DirectoryInfo(dir).GetFiles("*.png").OrderBy(f => f.LastAccessTimeUtc > f.LastWriteTimeUtc ? f.LastAccessTimeUtc : f.LastWriteTimeUtc).ToList();
+                var total = files.Sum(f => f.Length);
+                var limit = (long)Math.Max(10, maxMb) * 1024 * 1024;
+                if (total <= limit)
+                {
+                    return;
+                }
+
+                var target = limit * 8 / 10;
+                var removed = 0;
+                foreach (var f in files)
+                {
+                    if (total <= target)
+                    {
+                        break;
+                    }
+
+                    total -= f.Length;
+                    f.Delete();
+                    removed++;
+                }
+
+                _logger.LogInformation("Poster card cache trimmed: removed {Count} files", removed);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Poster card cache trim failed");
+            }
+        }
+
+        public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
+        {
+            return new[]
+            {
+                new TaskTriggerInfo
+                {
+                    Type = TaskTriggerInfoType.IntervalTrigger,
+                    IntervalTicks = TimeSpan.FromMinutes(30).Ticks
+                }
+            };
+        }
+    }
+
+    /// <summary>
+    /// Hourly snapshot of what Bulsatcom says is on air now and next, kept in a local cache. When something
+    /// changed it regenerates the EPG so the guide never drifts from the real broadcast.
+    /// </summary>
+    public class BulsatcomSchedulePollTask : IScheduledTask
+    {
+        private readonly ILogger<BulsatcomSchedulePollTask> _logger;
+        private readonly ITaskManager _taskManager;
+
+        public BulsatcomSchedulePollTask(ILogger<BulsatcomSchedulePollTask> logger, ITaskManager taskManager)
+        {
+            _logger = logger;
+            _taskManager = taskManager;
+        }
+
+        public string Name => "Snapshot Bulsatcom now/next";
+        public string Description => "Caches the current and next programme Bulsatcom reports for every channel and keeps the EPG in line with it";
+        public string Category => "Live TV";
+        public string Key => "BulsatcomSchedulePoll";
+
+        public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
+        {
+            var plugin = Plugin.Instance;
+            var config = plugin?.Configuration;
+            if (plugin == null || config == null || string.IsNullOrWhiteSpace(config.Username) || string.IsNullOrWhiteSpace(config.Password))
+            {
+                return;
+            }
+
+            var channels = await plugin.GetChannelsWithCacheAsync(_logger, cancellationToken, TimeSpan.FromMinutes(5), false).ConfigureAwait(false);
+            if (channels.Count == 0)
+            {
+                return;
+            }
+
+            progress?.Report(20);
+            var schedule = plugin.Schedule ??= new ScheduleStore(_logger, plugin.DataFolderPath);
+            var enricher = new EpgEnricher(_logger, string.Empty, null);
+            var changed = enricher.IngestCurrent(channels, schedule);
+            changed += await enricher.PollNowNextAsync(channels, plugin.CachedSession, schedule, TimeSpan.FromMinutes(20), TimeSpan.FromMinutes(4), cancellationToken).ConfigureAwait(false);
+            schedule.Save();
+            progress?.Report(90);
+
+            if (changed > 0 && config.DownloadEpg)
+            {
+                try
+                {
+                    _taskManager.QueueScheduledTask<BulsatcomScheduledTask>();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not queue EPG regeneration");
+                }
+            }
+
+            progress?.Report(100);
+        }
+
+        public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
+        {
+            return new[]
+            {
+                new TaskTriggerInfo
+                {
+                    Type = TaskTriggerInfoType.IntervalTrigger,
+                    IntervalTicks = TimeSpan.FromHours(1).Ticks
                 }
             };
         }
