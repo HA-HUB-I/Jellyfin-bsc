@@ -1,6 +1,9 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using System.Security.Cryptography;
+using System.Text;
+using Jellyfin.Plugin.BulsatcomChannel.Epg;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 
@@ -107,6 +110,75 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Api
             }
 
             return NotFound();
+        }
+
+        /// <summary>
+        /// Poster card for a programme that has no real poster (rendered once, then served from disk).
+        /// </summary>
+        [HttpGet("Poster")]
+        public IActionResult GetPosterCard([FromQuery] string? c, [FromQuery] string? t)
+        {
+            if (Plugin.Instance == null || string.IsNullOrWhiteSpace(t))
+            {
+                return NotFound();
+            }
+
+            var channel = Path.GetFileName(c ?? string.Empty);
+            var title = t.Length > 150 ? t.Substring(0, 150) : t;
+            if (channel.Length > 80)
+            {
+                return BadRequest();
+            }
+
+            var dir = Path.Combine(Plugin.Instance.DataFolderPath, "poster_cards");
+            var hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(channel + "|" + title))).ToLowerInvariant();
+            var file = Path.Combine(dir, hash + ".png");
+
+            try
+            {
+                if (!System.IO.File.Exists(file))
+                {
+                    Directory.CreateDirectory(dir);
+                    var logo = Path.Combine(Plugin.Instance.DataFolderPath, "logos", channel + ".png");
+                    var bytes = PosterCard.Render(title, Plugin.Instance.GetCachedChannelTitle(channel) ?? channel, string.Empty, logo);
+                    var tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    System.IO.File.WriteAllBytes(tmp, bytes);
+                    System.IO.File.Move(tmp, file, true);
+                }
+                else
+                {
+                    System.IO.File.SetLastAccessTimeUtc(file, DateTime.UtcNow);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not render poster card for '{Title}'", title);
+                return NotFound();
+            }
+
+            Response.Headers["Cache-Control"] = "public, max-age=86400";
+            return PhysicalFile(file, "image/png");
+        }
+
+        /// <summary>
+        /// Current and next programme for every channel (generated together with the EPG).
+        /// </summary>
+        [HttpGet("NowNext")]
+        public IActionResult GetNowNext()
+        {
+            if (Plugin.Instance == null)
+            {
+                return NotFound();
+            }
+
+            var file = Path.Combine(Plugin.Instance.DataFolderPath, "nownext.json");
+            if (!System.IO.File.Exists(file))
+            {
+                return NotFound("nownext.json has not been generated yet");
+            }
+
+            Response.Headers["Cache-Control"] = "no-cache";
+            return PhysicalFile(file, "application/json");
         }
     }
 }
