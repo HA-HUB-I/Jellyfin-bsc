@@ -299,7 +299,7 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
                 new { generated = now.ToString("o", CultureInfo.InvariantCulture), channels = result },
                 new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
             var tmp = path + ".tmp";
-            File.WriteAllText(tmp, json, Encoding.UTF8);
+            File.WriteAllText(tmp, json, new UTF8Encoding(false));
             File.Move(tmp, path, true);
         }
     }

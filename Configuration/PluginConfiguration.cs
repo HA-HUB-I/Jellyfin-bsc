@@ -48,5 +48,6 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Configuration
         public bool EnablePosters { get; set; } = true;
         public int PosterBudgetMinutes { get; set; } = 8;
         public int PosterCardCacheMaxMb { get; set; } = 150;
+        public bool PausePosterLookupDuringPlayback { get; set; } = false;
     }
 }

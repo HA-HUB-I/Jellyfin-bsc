@@ -66,6 +66,12 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
             @"[,\s\-–]*\b(сез(?:он)?\.?\s*\d+|еп(?:изод)?\.?\s*\d+|ep(?:isode)?\.?\s*\d+|s\d+\s*e\d+|част\s*\d+|\d+\s*-?\s*(?:а|та)?\s*част)\b.*$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+        /// <summary>"/п./", "/пр./" (repeat) markers.</summary>
+        private static readonly Regex RepeatMarker = new Regex(@"\s*/\s*п(?:р)?\.?\s*/\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>" – най-доброто от седмицата": a spaced dash starts an episode/edition subtitle.</summary>
+        private static readonly Regex SubtitleAfterDash = new Regex(@"\s+[–—-]\s+.+$", RegexOptions.CultureInvariant);
+
         private static readonly Regex Parenthetical = new Regex(@"\s*[\(\[][^\)\]]*[\)\]]\s*", RegexOptions.CultureInvariant);
 
         /// <summary>Titles that never have a meaningful poster (they get the generated card).</summary>
@@ -84,7 +90,9 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
                 return string.Empty;
             }
 
-            var t = SeasonEpisode.Replace(title, string.Empty);
+            var t = RepeatMarker.Replace(title, " ");
+            t = SubtitleAfterDash.Replace(t, string.Empty);
+            t = SeasonEpisode.Replace(t, string.Empty);
             t = Parenthetical.Replace(t, " ");
             t = t.Trim(' ', ',', '.', '-', '–', ':', '!', '?', '"', '\'');
             return Regex.Replace(t, @"\s+", " ").Trim();

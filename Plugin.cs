@@ -1326,7 +1326,7 @@ namespace Jellyfin.Plugin.BulsatcomChannel
                 hits = await resolver.ResolveBatchAsync(
                     pending,
                     budget,
-                    () => _sessionManager.Sessions.Any(s => s.NowPlayingItem != null),
+                    () => config.PausePosterLookupDuringPlayback && _sessionManager.Sessions.Any(s => s.NowPlayingItem != null),
                     cancellationToken).ConfigureAwait(false);
             }
 
