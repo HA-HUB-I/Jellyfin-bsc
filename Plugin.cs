@@ -51,6 +51,9 @@ namespace Jellyfin.Plugin.BulsatcomChannel
         /// <summary>Poster lookup cache/resolver, created lazily by the scheduled tasks.</summary>
         public PosterResolver? Posters { get; set; }
 
+        /// <summary>Local cache of the programmes Bulsatcom itself reports.</summary>
+        public ScheduleStore? Schedule { get; set; }
+
         public string? GetCachedChannelTitle(string epgName)
         {
             lock (_cacheLock)
@@ -890,7 +893,12 @@ namespace Jellyfin.Plugin.BulsatcomChannel
                         }
 
                         var enricher = new EpgEnricher(_logger, baseUrl, config.EnablePosters ? pluginInstance.Posters : null);
-                        await enricher.FillUpcomingAsync(tvElement, targetChannels, pluginInstance.CachedSession, EnhanceProgramCategories, cancellationToken).ConfigureAwait(false);
+                        // Bulsatcom is the authority for what is on air: cache its now/next and correct the external guide with it.
+                        var schedule = pluginInstance.Schedule ??= new ScheduleStore(_logger, dataPath);
+                        enricher.IngestCurrent(targetChannels, schedule);
+                        await enricher.PollNowNextAsync(targetChannels, pluginInstance.CachedSession, schedule, TimeSpan.FromMinutes(30), TimeSpan.FromSeconds(150), cancellationToken).ConfigureAwait(false);
+                        enricher.Reconcile(tvElement, targetChannels, schedule, EnhanceProgramCategories);
+                        schedule.Save();
 
                         if (config.EnablePosters)
                         {
@@ -1409,6 +1417,77 @@ namespace Jellyfin.Plugin.BulsatcomChannel
                 {
                     Type = TaskTriggerInfoType.IntervalTrigger,
                     IntervalTicks = TimeSpan.FromMinutes(30).Ticks
+                }
+            };
+        }
+    }
+
+    /// <summary>
+    /// Hourly snapshot of what Bulsatcom says is on air now and next, kept in a local cache. When something
+    /// changed it regenerates the EPG so the guide never drifts from the real broadcast.
+    /// </summary>
+    public class BulsatcomSchedulePollTask : IScheduledTask
+    {
+        private readonly ILogger<BulsatcomSchedulePollTask> _logger;
+        private readonly ITaskManager _taskManager;
+
+        public BulsatcomSchedulePollTask(ILogger<BulsatcomSchedulePollTask> logger, ITaskManager taskManager)
+        {
+            _logger = logger;
+            _taskManager = taskManager;
+        }
+
+        public string Name => "Snapshot Bulsatcom now/next";
+        public string Description => "Caches the current and next programme Bulsatcom reports for every channel and keeps the EPG in line with it";
+        public string Category => "Live TV";
+        public string Key => "BulsatcomSchedulePoll";
+
+        public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
+        {
+            var plugin = Plugin.Instance;
+            var config = plugin?.Configuration;
+            if (plugin == null || config == null || string.IsNullOrWhiteSpace(config.Username) || string.IsNullOrWhiteSpace(config.Password))
+            {
+                return;
+            }
+
+            var channels = await plugin.GetChannelsWithCacheAsync(_logger, cancellationToken, TimeSpan.FromMinutes(5), false).ConfigureAwait(false);
+            if (channels.Count == 0)
+            {
+                return;
+            }
+
+            progress?.Report(20);
+            var schedule = plugin.Schedule ??= new ScheduleStore(_logger, plugin.DataFolderPath);
+            var enricher = new EpgEnricher(_logger, string.Empty, null);
+            var changed = enricher.IngestCurrent(channels, schedule);
+            changed += await enricher.PollNowNextAsync(channels, plugin.CachedSession, schedule, TimeSpan.FromMinutes(20), TimeSpan.FromMinutes(4), cancellationToken).ConfigureAwait(false);
+            schedule.Save();
+            progress?.Report(90);
+
+            if (changed > 0 && config.DownloadEpg)
+            {
+                try
+                {
+                    _taskManager.QueueScheduledTask<BulsatcomScheduledTask>();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not queue EPG regeneration");
+                }
+            }
+
+            progress?.Report(100);
+        }
+
+        public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
+        {
+            return new[]
+            {
+                new TaskTriggerInfo
+                {
+                    Type = TaskTriggerInfoType.IntervalTrigger,
+                    IntervalTicks = TimeSpan.FromHours(1).Ticks
                 }
             };
         }

@@ -65,134 +65,329 @@ namespace Jellyfin.Plugin.BulsatcomChannel.Epg
             return true;
         }
 
-        // ---------------------------------------------------------------- 1. fill the "next" programme
+        // ---------------------------------------------------------------- 1. Bulsatcom schedule cache
+
+        private static string FormatXmltv(DateTimeOffset utc, string offsetSuffix)
+        {
+            var offset = TimeSpan.Zero;
+            if (offsetSuffix.Length >= 5 && int.TryParse(offsetSuffix.Substring(1, 2), out var hh) && int.TryParse(offsetSuffix.Substring(3, 2), out var mm))
+            {
+                offset = new TimeSpan(hh, mm, 0);
+                if (offsetSuffix[0] == '-')
+                {
+                    offset = -offset;
+                }
+            }
+
+            return utc.ToOffset(offset).ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) + " " + offsetSuffix;
+        }
+
+        private static string OffsetOf(string? xmltvTime) =>
+            !string.IsNullOrEmpty(xmltvTime) && xmltvTime.Length >= 20 ? xmltvTime.Substring(15, 5) : "+0000";
+
+        /// <summary>Stores the programme /live reports as currently on air for every channel.</summary>
+        public int IngestCurrent(IEnumerable<BulsatcomChannel> channels, ScheduleStore store)
+        {
+            int changed = 0;
+            foreach (var c in channels)
+            {
+                if (string.IsNullOrEmpty(c.EpgName) || string.IsNullOrWhiteSpace(c.ProgramTitle) ||
+                    string.IsNullOrWhiteSpace(c.EffectiveStart) || string.IsNullOrWhiteSpace(c.EffectiveStop))
+                {
+                    continue;
+                }
+
+                if (store.Upsert(c.EpgName!, new StoredProgramme
+                {
+                    Start = c.EffectiveStart!,
+                    Stop = c.EffectiveStop!,
+                    Title = c.ProgramTitle!,
+                    Description = c.EffectiveDescription
+                }))
+                {
+                    changed++;
+                }
+            }
+
+            return changed;
+        }
 
         /// <summary>
-        /// For every channel that has fewer than two upcoming programmes in the XMLTV, asks the Bulsatcom
-        /// "nownext" endpoint (throttled, cached) and adds what is missing. Returns the number of programmes added.
+        /// Asks Bulsatcom "now and next" for every channel whose cache is older than <paramref name="ttl"/> (throttled)
+        /// and stores the answers. Returns the number of new or changed programmes.
         /// </summary>
-        public async Task<int> FillUpcomingAsync(
-            XElement tv,
+        public async Task<int> PollNowNextAsync(
             IReadOnlyCollection<BulsatcomChannel> channels,
             string? session,
-            Action<XElement> enhanceCategories,
+            ScheduleStore store,
+            TimeSpan ttl,
+            TimeSpan maxDuration,
             CancellationToken ct)
         {
             if (string.IsNullOrEmpty(session))
             {
-                _logger.LogInformation("No cached Bulsatcom session, skipping now/next supplement");
-                return 0;
-            }
-
-            var now = DateTimeOffset.UtcNow;
-            var upcoming = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var starts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var p in tv.Elements("programme"))
-            {
-                var ch = (string?)p.Attribute("channel") ?? string.Empty;
-                starts.Add(ch + "|" + (string?)p.Attribute("start"));
-                if (TryParseXmltvTime((string?)p.Attribute("stop"), out var stop) && stop > now)
-                {
-                    upcoming[ch] = upcoming.GetValueOrDefault(ch) + 1;
-                }
-            }
-
-            var todo = channels
-                .Where(c => !string.IsNullOrEmpty(c.EpgName) && upcoming.GetValueOrDefault(c.EpgName!) < 2)
-                .ToList();
-            if (todo.Count == 0)
-            {
+                _logger.LogInformation("No cached Bulsatcom session, skipping now/next poll");
                 return 0;
             }
 
             var client = new BulsatcomApiClient(_logger);
             var started = DateTime.UtcNow;
-            int added = 0, calls = 0;
+            int calls = 0, changed = 0;
 
-            foreach (var channel in todo)
+            foreach (var channel in channels)
             {
-                if (ct.IsCancellationRequested || DateTime.UtcNow - started > TimeSpan.FromSeconds(120))
+                if (ct.IsCancellationRequested || DateTime.UtcNow - started > maxDuration)
                 {
                     break;
                 }
 
-                var epgName = channel.EpgName!;
-                List<BulsatcomNowNextProgramme> items;
-                if (NowNextCache.TryGetValue(epgName, out var cached) && DateTime.UtcNow - cached.At < NowNextTtl)
+                var epgName = channel.EpgName;
+                if (string.IsNullOrEmpty(epgName) || !store.NeedsPoll(epgName, ttl))
                 {
-                    items = cached.Items;
-                }
-                else
-                {
-                    try
-                    {
-                        items = await client.GetNowNextAsync(session, epgName, ct).ConfigureAwait(false);
-                        NowNextCache[epgName] = (DateTime.UtcNow, items);
-                        calls++;
-                        await Task.Delay(250, ct).ConfigureAwait(false);
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                        _logger.LogWarning("Bulsatcom session rejected while fetching now/next, stopping supplement");
-                        break;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogDebug(ex, "now/next failed for {Channel}", epgName);
-                        continue;
-                    }
+                    continue;
                 }
 
-                foreach (var item in items)
+                try
                 {
-                    if (string.IsNullOrWhiteSpace(item.Start) || string.IsNullOrWhiteSpace(item.Stop) ||
-                        !starts.Add(epgName + "|" + item.Start))
+                    var items = await client.GetNowNextAsync(session, epgName, ct).ConfigureAwait(false);
+                    store.MarkPolled(epgName);
+                    calls++;
+                    foreach (var item in items)
                     {
-                        continue;
+                        if (string.IsNullOrWhiteSpace(item.Start) || string.IsNullOrWhiteSpace(item.Stop) || string.IsNullOrWhiteSpace(item.Title))
+                        {
+                            continue;
+                        }
+
+                        if (store.Upsert(epgName, new StoredProgramme
+                        {
+                            Start = item.Start!,
+                            Stop = item.Stop!,
+                            Title = item.Title!,
+                            Description = !string.IsNullOrWhiteSpace(item.LongDescription) ? item.LongDescription : item.Description,
+                            Season = item.Season,
+                            Episode = item.Episode,
+                            Image = string.IsNullOrWhiteSpace(item.Image) ? null : item.Image
+                        }))
+                        {
+                            changed++;
+                        }
                     }
 
-                    var prog = new XElement("programme",
-                        new XAttribute("start", item.Start),
-                        new XAttribute("stop", item.Stop),
-                        new XAttribute("channel", epgName),
-                        new XElement("title", new XAttribute("lang", "bg"), item.Title));
-
-                    var desc = !string.IsNullOrWhiteSpace(item.LongDescription) ? item.LongDescription : item.Description;
-                    if (!string.IsNullOrWhiteSpace(desc))
-                    {
-                        prog.Add(new XElement("desc", new XAttribute("lang", "bg"), desc));
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(channel.Genre))
-                    {
-                        prog.Add(new XElement("category", new XAttribute("lang", "bg"), channel.Genre));
-                    }
-
-                    if (item.Season.HasValue || item.Episode.HasValue)
-                    {
-                        var s = item.Season.HasValue ? (item.Season.Value - 1).ToString(CultureInfo.InvariantCulture) : string.Empty;
-                        var e = item.Episode.HasValue ? (item.Episode.Value - 1).ToString(CultureInfo.InvariantCulture) : string.Empty;
-                        prog.Add(new XElement("episode-num", new XAttribute("system", "xmltv_ns"), $"{s}.{e}."));
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(item.Image))
-                    {
-                        prog.Add(new XElement("icon", new XAttribute("src", item.Image)));
-                    }
-
-                    enhanceCategories(prog);
-                    tv.Add(prog);
-                    added++;
+                    await Task.Delay(250, ct).ConfigureAwait(false);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    _logger.LogWarning("Bulsatcom session rejected while polling now/next, stopping");
+                    break;
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "now/next failed for {Channel}", epgName);
                 }
             }
 
-            _logger.LogInformation("Now/next supplement: {Channels} channels needed it, {Calls} API calls, {Added} programmes added",
-                todo.Count, calls, added);
-            return added;
+            store.Prune(DateTimeOffset.UtcNow);
+            _logger.LogInformation("Bulsatcom schedule cache: {Calls} now/next calls, {Changed} programmes new or changed", calls, changed);
+            return changed;
+        }
+
+        private sealed class ExtProg
+        {
+            public XElement El { get; set; } = null!;
+            public DateTimeOffset Start { get; set; }
+            public DateTimeOffset Stop { get; set; }
+            public string Title => El.Element("title")?.Value ?? string.Empty;
+
+            public void Write()
+            {
+                El.SetAttributeValue("start", FormatXmltv(Start, OffsetOf((string?)El.Attribute("start"))));
+                El.SetAttributeValue("stop", FormatXmltv(Stop, OffsetOf((string?)El.Attribute("stop"))));
+            }
+        }
+
+        private static bool SameShow(string a, string b)
+        {
+            var ka = PosterResolver.Key(a);
+            var kb = PosterResolver.Key(b);
+            if (ka.Length == 0 || kb.Length == 0)
+            {
+                return false;
+            }
+
+            if (ka == kb)
+            {
+                return true;
+            }
+
+            var (shorter, longer) = ka.Length <= kb.Length ? (ka, kb) : (kb, ka);
+            return shorter.Length >= 5 && longer.StartsWith(shorter, StringComparison.Ordinal);
+        }
+
+        private XElement BuildProgramme(string epgName, string? genre, StoredProgramme item, Action<XElement> enhance)
+        {
+            var prog = new XElement("programme",
+                new XAttribute("start", item.Start),
+                new XAttribute("stop", item.Stop),
+                new XAttribute("channel", epgName),
+                new XElement("title", new XAttribute("lang", "bg"), item.Title));
+
+            if (!string.IsNullOrWhiteSpace(item.Description))
+            {
+                prog.Add(new XElement("desc", new XAttribute("lang", "bg"), item.Description));
+            }
+
+            if (!string.IsNullOrWhiteSpace(genre))
+            {
+                prog.Add(new XElement("category", new XAttribute("lang", "bg"), genre));
+            }
+
+            if (item.Season.HasValue || item.Episode.HasValue)
+            {
+                var s = item.Season.HasValue ? (item.Season.Value - 1).ToString(CultureInfo.InvariantCulture) : string.Empty;
+                var e = item.Episode.HasValue ? (item.Episode.Value - 1).ToString(CultureInfo.InvariantCulture) : string.Empty;
+                prog.Add(new XElement("episode-num", new XAttribute("system", "xmltv_ns"), $"{s}.{e}."));
+            }
+
+            if (!string.IsNullOrWhiteSpace(item.Image))
+            {
+                prog.Add(new XElement("icon", new XAttribute("src", item.Image)));
+            }
+
+            enhance(prog);
+            return prog;
+        }
+
+        /// <summary>
+        /// Makes Bulsatcom the authority for what is on air: where the external guide disagrees with the
+        /// cached Bulsatcom programmes (different show or a shifted start), the Bulsatcom entries replace the
+        /// overlapping external ones, and when the same show appears with a different start time the rest of
+        /// the external day is shifted by that difference.
+        /// </summary>
+        public (int Channels, int Shifted, int Added) Reconcile(
+            XElement tv,
+            IReadOnlyCollection<BulsatcomChannel> channels,
+            ScheduleStore store,
+            Action<XElement> enhance)
+        {
+            var now = DateTimeOffset.UtcNow;
+            int fixedChannels = 0, shifted = 0, added = 0;
+
+            var byChannel = new Dictionary<string, List<ExtProg>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in tv.Elements("programme").ToList())
+            {
+                if (!TryParseXmltvTime((string?)p.Attribute("start"), out var a) || !TryParseXmltvTime((string?)p.Attribute("stop"), out var b))
+                {
+                    continue;
+                }
+
+                var ch = (string?)p.Attribute("channel") ?? string.Empty;
+                if (!byChannel.TryGetValue(ch, out var l))
+                {
+                    byChannel[ch] = l = new List<ExtProg>();
+                }
+
+                l.Add(new ExtProg { El = p, Start = a.ToUniversalTime(), Stop = b.ToUniversalTime() });
+            }
+
+            foreach (var channel in channels)
+            {
+                var epg = channel.EpgName;
+                if (string.IsNullOrEmpty(epg))
+                {
+                    continue;
+                }
+
+                var known = store.Get(epg, now);
+                if (known.Count == 0)
+                {
+                    continue;
+                }
+
+                var ext = byChannel.TryGetValue(epg, out var el) ? el : new List<ExtProg>();
+                bool Matched(StoredProgramme k) => ext.Any(e => SameShow(e.Title, k.Title) && Math.Abs((e.Start - k.StartUtc).TotalMinutes) <= 2);
+                if (known.All(Matched))
+                {
+                    continue;
+                }
+
+                // Same show, different start: shift the external schedule from that point on.
+                foreach (var k in known.OrderBy(x => Math.Abs((x.StartUtc - now).TotalMinutes)))
+                {
+                    var anchor = ext.Where(e => SameShow(e.Title, k.Title) && Math.Abs((e.Start - k.StartUtc).TotalHours) <= 4)
+                                    .OrderBy(e => Math.Abs((e.Start - k.StartUtc).TotalMinutes)).FirstOrDefault();
+                    if (anchor == null)
+                    {
+                        continue;
+                    }
+
+                    var delta = k.StartUtc - anchor.Start;
+                    if (Math.Abs(delta.TotalMinutes) > 2 && Math.Abs(delta.TotalMinutes) <= 180)
+                    {
+                        var from = anchor.Start;
+                        foreach (var e in ext.Where(x => x.Start >= from))
+                        {
+                            e.Start += delta;
+                            e.Stop += delta;
+                            e.Write();
+                        }
+
+                        shifted++;
+                    }
+
+                    break;
+                }
+
+                // Whatever still does not match is replaced by the Bulsatcom programme.
+                bool touched = false;
+                foreach (var k in known.Where(x => !Matched(x)))
+                {
+                    var a = k.StartUtc;
+                    var b = k.StopUtc;
+                    foreach (var e in ext.ToList())
+                    {
+                        if (e.Stop <= a || e.Start >= b)
+                        {
+                            continue;
+                        }
+
+                        if (e.Start >= a && e.Stop <= b)
+                        {
+                            e.El.Remove();
+                            ext.Remove(e);
+                        }
+                        else if (e.Start < a)
+                        {
+                            e.Stop = a;
+                            e.Write();
+                        }
+                        else
+                        {
+                            e.Start = b;
+                            e.Write();
+                        }
+                    }
+
+                    var el2 = BuildProgramme(epg, channel.Genre, k, enhance);
+                    tv.Add(el2);
+                    ext.Add(new ExtProg { El = el2, Start = a, Stop = b });
+                    added++;
+                    touched = true;
+                }
+
+                if (touched)
+                {
+                    fixedChannels++;
+                }
+            }
+
+            _logger.LogInformation("EPG reconcile: {Channels} channels corrected from Bulsatcom, {Shifted} schedules shifted, {Added} programmes inserted",
+                fixedChannels, shifted, added);
+            return (fixedChannels, shifted, added);
         }
 
         // ---------------------------------------------------------------- 2. posters
