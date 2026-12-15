@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - master
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            9.0.x
+            10.0.x
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build (net10.0 and net9.0)
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Check package contents
+        run: |
+          for tfm in net10.0 net9.0; do
+            dll="bin/Release/$tfm/Jellyfin.Plugin.BulsatcomChannel.dll"
+            test -f "$dll" || { echo "missing $dll"; exit 1; }
+            # SkiaSharp is provided by the Jellyfin host and must not be shipped with the plugin
+            if ls bin/Release/$tfm | grep -qi '^SkiaSharp'; then
+              echo "SkiaSharp must not be copied to the output of $tfm"; exit 1
+            fi
+          done
+          echo "Build outputs look good"

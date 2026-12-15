@@ -7,13 +7,14 @@
 
     <style>
         .bscTv { padding: 1em 2%; }
-        .bscTv h1 { margin: 0.2em 0 0.6em; }
+        .bscTv h1 { margin: 0.2em 0 0.6em; font-size: 1.6em; overflow-wrap: anywhere; }
+        .bscTv { box-sizing: border-box; max-width: 100%; overflow-x: hidden; }
         .bscBar { display: flex; flex-wrap: wrap; gap: 0.5em; margin-bottom: 1em; align-items: center; }
-        .bscBar input { flex: 1 1 14em; min-width: 10em; padding: 0.7em 0.9em; border-radius: 6px; border: 1px solid #444; background: rgba(0,0,0,0.35); color: inherit; font-size: 1em; }
+        .bscBar input { flex: 1 1 10em; min-width: 0; box-sizing: border-box; padding: 0.7em 0.9em; border-radius: 6px; border: 1px solid #444; background: rgba(0,0,0,0.35); color: inherit; font-size: 1em; }
         .bscChip { padding: 0.45em 0.9em; border-radius: 99px; background: rgba(255,255,255,0.09); cursor: pointer; font-size: 0.9em; user-select: none; }
         .bscChip.active { background: #00a4dc; color: #fff; }
-        .bscGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17em, 1fr)); gap: 0.9em; }
-        .bscCard { display: flex; gap: 0.8em; background: rgba(255,255,255,0.06); border-radius: 10px; overflow: hidden; cursor: pointer; }
+        .bscGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17em, 100%), 1fr)); gap: 0.9em; }
+        .bscCard { min-width: 0; display: flex; gap: 0.8em; background: rgba(255,255,255,0.06); border-radius: 10px; overflow: hidden; cursor: pointer; }
         .bscPoster { width: 6.2em; min-height: 9.3em; background: #222 center/cover no-repeat; flex: none; }
         .bscBody { padding: 0.7em 0.7em 0.7em 0; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.25em; }
         .bscHead { display: flex; align-items: center; gap: 0.5em; }
