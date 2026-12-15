@@ -26,7 +26,15 @@ Every programme in the guide gets a picture. A real poster is used when one is f
   <img src="screenshot/poster-cards.png" alt="Generated poster cards for programmes without a real poster" />
 </p>
 
-*(Cards rendered from the bundled channel logos; photos of the guide on a TV will be added here.)*
+On an Android TV / Fire TV the "On now" row of the Live TV home screen shows the poster of the running programme where one was found (here *Викингът* and *Дивергенти*) and the channel card otherwise:
+
+<p align="center">
+  <img src="screenshot/tv-home.jpg" width="48%" alt="Jellyfin for Android TV: Live TV on now" />
+  &nbsp;
+  <img src="screenshot/tv-focus.jpg" width="48%" alt="Jellyfin for Android TV: focused card" />
+</p>
+
+*(The cards above are rendered from the bundled channel logos.)*
 
 ## How it works
 
