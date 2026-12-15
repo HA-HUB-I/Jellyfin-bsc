@@ -18,6 +18,16 @@ This plugin for Jellyfin periodically generates an M3U playlist and an XMLTV EPG
   <img src="screenshot/Program.jpg" width="31%" alt="Live TV Programs" />
 </p>
 
+### Programme posters (v1.3)
+
+Every programme in the guide gets a picture. A real poster is used when one is found (Jellyfin metadata providers such as TMDb, then TVmaze, then Wikipedia); otherwise the plugin draws a card with the large channel logo and the programme title below it:
+
+<p align="center">
+  <img src="screenshot/poster-cards.png" alt="Generated poster cards for programmes without a real poster" />
+</p>
+
+*(Cards rendered from the bundled channel logos; photos of the guide on a TV will be added here.)*
+
 ## How it works
 
 This plugin runs as a scheduled task within Jellyfin. It logs into the Bulsatcom API, fetches the channel list and program guide, and saves the data as `bulsat.m3u` and `bulsat.xml` files in the plugin's data directory.
